@@ -38,6 +38,8 @@ pub struct Ctx {
     /// How many thunks this helper is forcing. Inside one, an effect waits
     /// on the demand of the innermost (`force::defer`).
     pub frames: u32,
+    /// How many `tryEval` this fiber is in: one of them catches a failure.
+    pub tries: u32,
     /// The effects of the thunks this helper is forcing, innermost last.
     pub fx: force::Log,
     pub slot: *mut sched::Slot,
@@ -63,6 +65,7 @@ impl Default for Ctx {
             cancelled: false,
             stack_lo: 0,
             frames: 0,
+            tries: 0,
             fx: force::Log::default(),
             slot: ptr::null_mut(),
             certain: true,

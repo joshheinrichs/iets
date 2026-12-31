@@ -299,8 +299,10 @@ failure resets the thunk. Under fan-out that turned one failing thunk into
 one failing evaluation per task, which was measured at 20 s and 11 GB
 against 0.01 s and 38 MB at one worker. The runtime notes the thunk that
 failed in a small direct-mapped table. A helper that meets it drops its
-task, so only the demand path evaluates it once more and reports. A run that
-fails nothing never reads the table.
+task, so only the demand path evaluates it once more and reports. Inside a
+`tryEval` the helper evaluates it again and goes on, as the sequential run
+does: the failure is a value there. A run that fails nothing never reads the
+table.
 
 ### Stack limits
 

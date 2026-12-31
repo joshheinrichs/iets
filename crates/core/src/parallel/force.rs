@@ -132,6 +132,7 @@ pub unsafe fn init_ctx(ev: &mut Evaluator, slot: *mut Slot) {
         cancelled: false,
         stack_lo: s.fiber.stack.limit(),
         frames: 0,
+        tries: 0,
         fx: Log::default(),
         slot,
         certain: s.is_main,
@@ -257,10 +258,15 @@ fn claim_and_run(ev: &mut Evaluator, w: Word, cell: &'static Cell) -> EvalResult
     // word); a reset stores it back.
     let payload = loop {
         // a thunk that already failed for another helper is not worth
-        // starting again: the demand path evaluates it and reports. The
-        // check is inside the loop so a waiter that the failure woke stops
-        // instead of claiming the reset thunk.
-        if !ev.par.is_main && sched::any_failed() && slot_ref(ev).runtime().is_failed(key) {
+        // starting again: the demand path evaluates it and reports, unless a
+        // `tryEval` here takes the failure as its value. The check is inside
+        // the loop so a waiter that the failure woke stops instead of
+        // claiming the reset thunk.
+        if !ev.par.is_main
+            && ev.par.tries == 0
+            && sched::any_failed()
+            && slot_ref(ev).runtime().is_failed(key)
+        {
             ev.par.cancelled = true;
             return Err(cancelled());
         }
@@ -1275,6 +1281,21 @@ mod tests {
         ev.par.cancelled = true;
         assert!(!coerce_walk(&mut ev, Word::TRUE, 0, false));
         assert!(!coerce_step(&mut ev, &Cell::new(Word::TRUE), 0, false));
+    }
+
+    /// `ahead` forces a cell as a helper does.
+    #[test]
+    fn a_failure_that_try_eval_takes_does_not_stop_a_helper() {
+        let expr = r#"let bad = throw "no"; in
+            [ (builtins.tryEval bad).success (builtins.tryEval bad).success bad ]"#;
+        let forced = parallel::try_run(2, Evaluator::new(), move |ev| {
+            let list = ev.eval_string(expr, b"/").unwrap();
+            let cells = list.as_list().unwrap().cells();
+            ahead(ev, 0..3, |i| &cells[i], None);
+            [0, 1, 2].map(|i| matches!(cell_state(&cells[i]), CellState::Ready(_)))
+        })
+        .unwrap();
+        assert_eq!(forced, [true, true, false]);
     }
 
     #[test]
