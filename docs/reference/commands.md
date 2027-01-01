@@ -961,7 +961,8 @@ iets cache paths ENTRY [--json]
 ```
 
 - `gc` removes the cache entries that nobody read for `DAYS` days, and the
-  GC roots iets owns that nobody used for as long.
+  GC roots iets owns that nobody used for as long. The results of
+  `builtins.cache` go by when they were written.
 - `dump` prints the read set of a tracing-cache entry.
 - `paths` prints the part of that read set that a watcher must watch to
   know when the entry's answer is out of date.
@@ -974,7 +975,7 @@ iets cache paths ENTRY [--json]
 | `--json` | `paths`: one object per path, with its `kind` |
 
 stdout for `gc`: one line per directory it sweeps (the tracing cache,
-`ir`, `inputs` and `roots`), with the number of entries removed out of the
+`ir`, `calls`, `inputs` and `roots`), with the number of entries removed out of the
 entries there, and the bytes. With `-n`, `(dry run)`. A root takes no space
 of its own, so `roots` always reports 0.0 MiB. What it frees is what the
 next `nix collect-garbage` can then delete.

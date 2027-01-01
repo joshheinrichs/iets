@@ -145,9 +145,17 @@ A call that fails is never stored. A call that prints, with `trace`, `warn` or
 a lint, isn't either, so its message comes back in every run. Neither is a call
 that runs while another thread prints, so a few calls can run once more.
 
-The key also holds the build of iets, the store directory, and the lint levels
-with the directory they apply to. So two checkouts in different directories
-have entries of their own.
+Nothing in the key or in an entry says which machine or which folder it came
+from. Besides the inputs and the function, the key holds the build of iets and
+the store directory. So two checkouts share their entries, and the directory
+`calls` can be copied to another machine. Lint settings aren't in the key: a
+lint that you turn on shows up in the calls that run, and `--no-call-cache`
+runs all of them.
+
+A path input keeps the name of its file or directory, which is a part of its
+store path. `./src` is the same everywhere. `./.` has the name of the folder
+that the checkout is in, except in a flake, where it's always `source`. Outside
+a flake, use `builtins.path { path = ./.; name = "source"; }`.
 
 The entries are in `~/.cache/iets/calls`. A run writes its results to one file,
 a pack with a sorted index at its end, as the input store does. A later run

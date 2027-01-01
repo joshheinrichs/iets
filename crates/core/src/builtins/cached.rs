@@ -35,8 +35,6 @@ pub struct Calls {
     world: Arc<OnceLock<Globals>>,
     /// The function of a call -> its hash, and the function to run.
     functions: SharedMap<usize, (blake3::Hash, Word)>,
-    /// The lint settings, which decide what a call prints.
-    lints: Arc<OnceLock<String>>,
     /// A set, a list or what `address` returned, by its word -> its hash,
     /// and the value a call gets for it.
     identities: SharedMap<u64, Identity>,
@@ -73,7 +71,6 @@ impl Calls {
             store,
             world: Default::default(),
             functions: Default::default(),
-            lints: Default::default(),
             identities: Default::default(),
             own: Memo::default(),
             results: Default::default(),
@@ -153,16 +150,11 @@ fn call(ev: &mut Evaluator, builtin: &[u8], args: &[Word], pos: Pos) -> EvalResu
     let (f_hash, f) = function(ev, l.lam)?;
     let mut text = Vec::new();
     let inputs = identify_attrs(ev, &mut text, Word::from_ref(inputs), inputs)?;
-    let lints = ev.calls.lints.get_or_init(|| match ev.lint_enabled {
-        0 => String::new(),
-        _ => ev.lint_config().key(),
-    });
     let mut h = Hasher::new();
     for part in [
         builtin,
         BUILD_ID.as_bytes(),
         &ev.store_dir,
-        lints.as_bytes(),
         f_hash.as_bytes(),
         &text,
     ] {

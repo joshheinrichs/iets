@@ -54,10 +54,14 @@ impl Project {
     }
 
     fn eval(&self, args: &[&str]) -> Run {
+        self.eval_in(".", args)
+    }
+
+    fn eval_in(&self, folder: &str, args: &[&str]) -> Run {
         let o = (self.bin.cmd())
             .env("IETS_CACHE_DIR", self.dir.path().join("cache"))
             .env("IETS_CALL_TEST", "from the environment")
-            .current_dir(self.dir.path())
+            .current_dir(self.dir.path().join(folder))
             .args(["eval", "--no-tracing-cache", "--timings", "--json"])
             .args(args)
             .output()
@@ -118,14 +122,38 @@ fn a_call_runs_again_only_for_what_it_takes(project: Project) {
     assert_eq!(project.get(&["--no-call-cache", "default.nix"]).1, (0, 1));
 }
 
-/// They decide what a call prints.
+/// What one checkout stored is found in another one, which may be on another
+/// machine.
 #[rstest]
-fn a_call_runs_again_under_other_lint_settings(project: Project) {
-    let args = ["-E", "builtins.cache { } (_: 1)"];
-    assert_eq!(project.get(&args).1, (0, 1));
-    assert_eq!(project.get(&args).1, (1, 0));
-    let off = [&["--lint", "dir-copy-unfiltered=off"][..], &args].concat();
-    assert_eq!(project.get(&off).1, (0, 1));
+#[case::file(&["default.nix"], "default.nix", "{ src = ./src; }")]
+#[case::named(&["default.nix"], "default.nix", "{ src = builtins.path { path = ./.; name = \"source\"; }; }")]
+#[case::flake(&["path:.#x"], "flake.nix", "{ src = ./.; }")]
+fn a_checkout_in_another_folder_finds_the_calls(
+    project: Project,
+    #[case] args: &[&str],
+    #[case] file: &str,
+    #[case] inputs: &str,
+) {
+    let call = format!(
+        "(builtins.cache {inputs} ({{ src }}: derivation {{
+          name = \"d\"; system = \"x\"; builder = \"b\"; inherit src; }})).drvPath"
+    );
+    let text = match file {
+        "flake.nix" => format!("{{ outputs = _: {{ x = {call}; }}; }}"),
+        _ => call,
+    };
+    for folder in ["one", "two"] {
+        project.write(&format!("{folder}/iets.toml"), "");
+        project.write(&format!("{folder}/src/a"), "a");
+        project.write(&format!("{folder}/{file}"), &text);
+    }
+    let first = project.eval_in("one", args);
+    assert_eq!(first.calls(), (0, 1), "{}", first.err);
+    let lint = [&["--lint", "all=off"][..], args].concat();
+    for args in [args, &lint] {
+        let second = project.eval_in("two", args);
+        assert_eq!((second.calls(), &second.out), ((1, 0), &first.out));
+    }
 }
 
 /// The same one as outside the call, and a path joined with nothing is still
