@@ -283,7 +283,7 @@ fn read_blobs(out: &mut impl BufRead, count: usize) -> io::Result<Option<Vec<Vec
 }
 
 /// A linked work tree has a `.git` file that names its git directory.
-fn git_dir(root: &Path) -> Option<PathBuf> {
+pub(crate) fn git_dir(root: &Path) -> Option<PathBuf> {
     let dot = root.join(".git");
     if dot.is_dir() {
         return Some(dot);

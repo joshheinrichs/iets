@@ -2,9 +2,11 @@
 //! one pack (`treestore::pack`) for each run that stored something.
 
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::cachefs::{self, SUM, Shape};
+use crate::parallel::shared::SharedMap;
+use crate::source::git_index::Index;
 use crate::treestore::pack::{Id, PackWriter, Packs, prepare};
 
 pub struct CallStore {
@@ -12,6 +14,8 @@ pub struct CallStore {
     packs: Packs,
     /// The pack of this run.
     new: Mutex<Option<PackWriter>>,
+    /// The index of each repository that has an input of this run.
+    pub(crate) indexes: SharedMap<PathBuf, Arc<OnceLock<Option<Index>>>>,
     timings: bool,
 }
 
@@ -23,6 +27,7 @@ impl CallStore {
             packs: Packs::open(&root),
             root,
             new: Mutex::default(),
+            indexes: SharedMap::default(),
             timings,
         })
     }

@@ -8,7 +8,9 @@ use iets_e2e::{hermetic, store};
 use hermetic::{Iets, stderr, stdout};
 use rstest::{fixture, rstest};
 
+use std::path::Path;
 use std::process::Command;
+use std::time::{Duration, SystemTime};
 use std::{fs, thread};
 use tempfile::TempDir;
 
@@ -189,17 +191,54 @@ fn the_hash_of_a_function_does_not_depend_on_what_ran_before(project: Project) {
     assert_eq!(project.get(&["two.nix"]).1, (1, 0));
 }
 
+fn git(dir: &Path, args: &[&str]) {
+    let o = (Command::new("git").arg("-C").arg(dir))
+        .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+        .args(["-c", "commit.gpgsign=false"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", stderr(&o));
+}
+
+/// The blob of `src/a` is the same in each checkout. What is on disk isn't.
+#[rstest]
+fn checkouts_share_calls_by_what_is_on_disk(project: Project) {
+    project.write("src/a", "one\ntwo\n");
+    git(project.dir.path(), &["init", "-q"]);
+    git(project.dir.path(), &["add", "src"]);
+    git(project.dir.path(), &["commit", "-qm", "one"]);
+    let clone = |name: &str, config: &str| {
+        let dir = project.dir.path().join(name);
+        let args = ["clone", "-q", "-c", config, ".", dir.to_str().unwrap()];
+        git(project.dir.path(), &args);
+        // git trusts no file that is as new as the index
+        let f = (fs::File::options().write(true)).open(dir.join("src/a"));
+        let hour_ago = SystemTime::now() - Duration::from_secs(3600);
+        f.unwrap().set_modified(hour_ago).unwrap();
+        git(&dir, &["update-index", "--refresh"]);
+        dir
+    };
+    let get = |dir: &Path| {
+        let src = dir.join("src");
+        let expr = format!(
+            "builtins.cached {{ src = {}; }} ({{ src }}: builtins.readFile (src + \"/a\"))",
+            src.display()
+        );
+        project.get(&["-E", &expr])
+    };
+    let (unix, dos) = (r#""one\ntwo\n""#, r#""one\r\ntwo\r\n""#);
+    assert_eq!(get(project.dir.path()), (unix.into(), (0, 1)));
+    assert_eq!(get(&clone("same", "core.autocrlf=false")).1, (1, 0));
+    let other = clone("other", "core.autocrlf=true");
+    assert_eq!(get(&other), (dos.into(), (0, 1)));
+    git(&other, &["config", "core.autocrlf", "false"]);
+    assert_eq!(get(&other), (dos.into(), (1, 0)), "git leaves the file");
+}
+
 #[rstest]
 fn a_call_sees_what_is_on_disk_in_a_repository(project: Project) {
-    let git = |args: &[&str]| {
-        let o = (Command::new("git").arg("-C").arg(project.dir.path()))
-            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
-            .args(["-c", "commit.gpgsign=false"])
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(o.status.success(), "{}", stderr(&o));
-    };
+    let git = |args: &[&str]| git(project.dir.path(), args);
     project.write(".gitignore", "/cache\n*.log\n");
     project.write("src/a", "one");
     project.write("src/keep.nix", "[ ]");

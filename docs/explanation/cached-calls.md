@@ -66,12 +66,20 @@ The result of `cached` is plain data, so it's an input like any other. That
 stops a change from spreading. If one call runs again and returns the same
 list, the calls that take the list are found on disk.
 
-A tree on disk is read once. The cache keeps its hash under what `lstat` says
-of every file in it: the size, the times, the inode and the mode. While none
-of those change, a run costs one `lstat` for each file. An edit of one file
-reads the whole input again, so a few small inputs are cheaper than one large
-one. The hash is of the contents, so switching to another branch and back runs
-nothing again.
+A tree in a git repository is read once. The cache keeps its hash under the
+id that git gives the tree. Git's index has the id of every file that git has
+seen, so a run costs one `lstat` for each file, and reads only the files that
+changed since or that git doesn't track. Another clone, another worktree and
+another branch find the same hash when they have the same files.
+
+Outside a repository, the hash is kept under what `lstat` says of every file:
+the size, the times, the inode and the mode. So is the hash of a tree with
+more than 16 MB that git doesn't track, and of every tree when the git config
+has a filter other than that of Git LFS. Such a filter can leave a change out
+of the id.
+
+After an edit of one file, the whole input is read again. A few small inputs
+are cheaper than one large one.
 
 iets takes the hash before the call reads the files, and doesn't check again.
 If you edit a file between the two, the call is stored with the new contents

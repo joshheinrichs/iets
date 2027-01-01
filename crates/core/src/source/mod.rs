@@ -12,6 +12,7 @@
 //! address the input store keys its entries by, so nothing may compute a
 //! store path for a tree another way.
 
+pub(crate) mod git_index;
 mod keyed;
 mod local;
 pub mod lock;

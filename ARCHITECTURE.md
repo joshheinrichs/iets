@@ -115,8 +115,8 @@ Around it:
   Git and Git LFS fetchers.
 - `git.rs`: the one place that starts git, so that no command runs a
   program that a repository names (`nix/ast-grep/no-other-git.yml`).
-- `source/tree_hash.rs`: the NAR hash of a local tree, kept under what `lstat`
-  says of it.
+- `source/tree_hash.rs`: the NAR hash of a local tree, kept under its git id.
+  `source/git_index.rs` reads the ids from git's index.
 - `treestore/`: the input store, where a fetched input lives.
 - `callstore.rs`: the results of `builtins.cached`, one pack for each run.
 - `trace/`: the tracing evaluation cache.
