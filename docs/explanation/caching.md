@@ -9,7 +9,7 @@ directory with no daemon and no signature.
 | store | default root | entry | keyed on |
 |---|---|---|---|
 | compiled IR | `~/.cache/iets/ir` | one file | build id, system, store directory, `pure-eval`, lint levels, source |
-| cached calls | `~/.cache/iets/calls` | part of one file for each run | the function and the inputs of one `builtins.cached`, build id, store directory, lint levels ([Cached calls](cached-calls.md)) |
+| cached calls | `~/.cache/iets/calls` | part of one file for each run | the function and the inputs of one `builtins.cache`, build id, store directory, lint levels ([Cached calls](cached-calls.md)) |
 | tracing runs | `~/.cache/iets/trace` | one file in a directory | the whole command; for the count of a revision, the SCM and the revision |
 | fetched inputs | `~/.cache/iets/inputs` | one file | the store path the lock implies |
 | Git clones | `~/.cache/iets/git` | one bare repository | the URL |

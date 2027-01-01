@@ -118,7 +118,7 @@ Around it:
 - `source/tree_hash.rs`: the NAR hash of a local tree, kept under its git id.
   `source/git_index.rs` reads the ids from git's index.
 - `treestore/`: the input store, where a fetched input lives.
-- `callstore.rs`: the results of `builtins.cached`, one pack for each run.
+- `callstore.rs`: the results of `builtins.cache`, one pack for each run.
 - `trace/`: the tracing evaluation cache.
 - `events.rs`: the `IETS_EVENTS` stream. A group that is off costs one
   relaxed load and a branch. A record allocates nothing: it is built in a

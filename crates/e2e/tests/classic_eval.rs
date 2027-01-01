@@ -185,7 +185,7 @@ fn the_builtins_names() {
         let extra: Vec<_> = ours.iter().filter(|n| !real.contains(n)).collect();
         c.check(
             &format!("builtins {mode}"),
-            !real.is_empty() && missing.is_empty() && extra == ["addressed", "cached"],
+            !real.is_empty() && missing.is_empty() && extra == ["address", "cache"],
             format!("missing {missing:?}, extra {extra:?}"),
         );
     }

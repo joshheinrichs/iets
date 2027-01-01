@@ -1,4 +1,4 @@
-//! `builtins.cached` and `builtins.addressed`: a closed function applied to
+//! `builtins.cache` and `builtins.address`: a closed function applied to
 //! hashed inputs (docs/explanation/cached-calls.md).
 
 use super::{Registry, paths, sealed_globals};
@@ -20,11 +20,11 @@ use std::str::from_utf8;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
-pub const ADDRESSED: &str = "__addressed";
+pub const ADDRESS: &str = "__address";
 
 pub fn register(r: &mut Registry) {
-    r.op("__cached", 2, cached);
-    r.op(ADDRESSED, 2, addressed);
+    r.op("__cache", 2, cache);
+    r.op(ADDRESS, 2, address);
 }
 
 /// What the calls of a run share.
@@ -37,7 +37,7 @@ pub struct Calls {
     functions: SharedMap<usize, (blake3::Hash, Word)>,
     /// The lint settings, which decide what a call prints.
     lints: Arc<OnceLock<String>>,
-    /// A set, a list or what `addressed` returned, by its word -> its hash,
+    /// A set, a list or what `address` returned, by its word -> its hash,
     /// and the value a call gets for it.
     identities: SharedMap<u64, Identity>,
     /// The ones this fiber looked up or made.
@@ -49,7 +49,7 @@ pub struct Calls {
     makers: SharedMap<StorePath, Vec<Word>>,
     /// Messages printed so far. A call that prints is not stored.
     messages: Arc<AtomicU64>,
-    /// Calls of `cached` that were found on disk, and those that ran.
+    /// Calls of `cache` that were found on disk, and those that ran.
     found: Arc<AtomicU64>,
     ran: Arc<AtomicU64>,
     drv_fn: Option<Word>,
@@ -126,15 +126,15 @@ impl Calls {
     }
 }
 
-fn cached(ev: &mut Evaluator, args: &[Word], pos: Pos) -> EvalResult<Word> {
-    let call = call(ev, b"cached", args, pos)?;
-    let result = shared_result(ev, "cached", cached_result, call);
+fn cache(ev: &mut Evaluator, args: &[Word], pos: Pos) -> EvalResult<Word> {
+    let call = call(ev, b"cache", args, pos)?;
+    let result = shared_result(ev, "cache", cached_result, call);
     ev.force(result)
 }
 
-fn addressed(ev: &mut Evaluator, args: &[Word], pos: Pos) -> EvalResult<Word> {
-    let call = call(ev, b"addressed", args, pos)?;
-    let result = shared_result(ev, "addressed", addressed_result, call);
+fn address(ev: &mut Evaluator, args: &[Word], pos: Pos) -> EvalResult<Word> {
+    let call = call(ev, b"address", args, pos)?;
+    let result = shared_result(ev, "address", addressed_result, call);
     ev.force(result)
 }
 
@@ -388,7 +388,7 @@ fn put_scalar(out: &mut Vec<u8>, w: Word) -> bool {
 
 /// Appends what identifies `w` to `out`, and gives the value a call gets for
 /// it: forced, with no positions, a path as its store path, a derivation as
-/// `import` of its `.drv` gives it. A result of `addressed` stays as it is.
+/// `import` of its `.drv` gives it. A result of `address` stays as it is.
 pub(crate) fn identify(ev: &mut Evaluator, out: &mut Vec<u8>, w: Word) -> EvalResult<Word> {
     let w = ev.force(w)?;
     if put_plain(out, w) {
@@ -480,7 +480,7 @@ fn plain(ev: &mut Evaluator, w: Word) -> EvalResult<Word> {
                 ErrorKind::Type,
                 pos,
                 "a function has no content to identify it by; write it inside the cached call, or \
-                 pass it in the result of 'builtins.addressed'"
+                 pass it in the result of 'builtins.address'"
             )
         }
         _ => Ok(w),
@@ -799,7 +799,7 @@ impl Encoder {
             bail!(
                 ErrorKind::Type,
                 Pos::NONE,
-                "the result of a cached call holds a result of 'builtins.addressed'"
+                "the result of a cached call holds a result of 'builtins.address'"
             );
         }
         let is_string = matches!(w.view(), Value::String(_));

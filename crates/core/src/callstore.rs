@@ -1,4 +1,4 @@
-//! The results of `builtins.cached` on disk (docs/explanation/cached-calls.md):
+//! The results of `builtins.cache` on disk (docs/explanation/cached-calls.md):
 //! one pack (`treestore::pack`) for each run that stored something.
 
 use std::path::{Path, PathBuf};

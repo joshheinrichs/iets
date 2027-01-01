@@ -823,7 +823,7 @@ impl EvalConfig {
         self
     }
 
-    /// Where the results of `builtins.cached` are kept between runs; `None`
+    /// Where the results of `builtins.cache` are kept between runs; `None`
     /// evaluates each call.
     pub fn calls(mut self, store: Option<Arc<CallStore>>) -> EvalConfig {
         self.calls = store;

@@ -88,7 +88,7 @@ section lists.
 | `--timings` | report each phase and the cache on stderr |
 | `--no-tracing-cache` | do not read or write the tracing cache |
 | `--no-ir-cache` | do not read or write the compiled-file cache |
-| `--no-call-cache` | do not read or write the results of `builtins.cached` |
+| `--no-call-cache` | do not read or write the results of `builtins.cache` |
 | `--no-cache` | do not read or write any of the three, as `IETS_CACHE=0` |
 | `--cache-dir DIR` | keep the caches in `DIR/trace`, `DIR/ir`, `DIR/calls` and `DIR/inputs` |
 | `--strict` | evaluate the whole value |

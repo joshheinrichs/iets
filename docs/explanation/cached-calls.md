@@ -2,17 +2,17 @@
 
 You edit one file of a large project, and the evaluation plans all of it
 again. The tracing cache doesn't help, because it keeps one entry for the
-whole command ([How caching works](caching.md)). `builtins.cached` and
-`builtins.addressed` let you mark points inside the evaluation, so that an
+whole command ([How caching works](caching.md)). `builtins.cache` and
+`builtins.address` let you mark points inside the evaluation, so that an
 edit runs only the parts that could see it.
 
 ```nix
 let
-  pkgs = builtins.addressed { src = nixpkgs; system = "x86_64-linux"; } (
+  pkgs = builtins.address { src = nixpkgs; system = "x86_64-linux"; } (
     { src, system }: import src { inherit system; }
   );
 in
-builtins.cached { inherit pkgs; src = ./foo; } (
+builtins.cache { inherit pkgs; src = ./foo; } (
   { pkgs, src }: pkgs.stdenv.mkDerivation { name = "foo"; inherit src; }
 )
 ```
@@ -24,18 +24,18 @@ the evaluator as the builder.
 
 ## The two builtins
 
-`cached` is for a result you could write to a file: a list, a parsed lock
-file, a derivation. `addressed` is for a value you call or select from, such
+`cache` is for a result you could write to a file: a list, a parsed lock
+file, a derivation. `address` is for a value you call or select from, such
 as a package set.
 
-| | `cached` | `addressed` |
+| | `cache` | `address` |
 |---|---|---|
 | result | plain data and derivations | any value |
 | evaluated | completely, before the call returns | lazily, like any other value |
 | kept | on disk, for later runs | in memory, for this run |
 | as an input, identified by | its content | the hash of its call |
 
-An `addressed` value is evaluated when something needs it, and only as far as
+A value from `address` is evaluated when something needs it, and only as far as
 that thing needs. A call that takes `pkgs` evaluates its outermost set, to see
 what it is, and no package in it. When every such call is found on disk,
 nothing more is evaluated. When one isn't, that call evaluates what it uses of
@@ -56,13 +56,13 @@ Each input is hashed by what it is:
 | a list or a set | its elements |
 | a path | the content of the file or directory |
 | a derivation | its `.drv` path and its outputs |
-| the result of `addressed` | the hash of that call |
+| the result of `address` | the hash of that call |
 
 A function has no content to hash, so it's an error as an input. Write it
 inside the function of the call, where it counts as code, or return it from
-`addressed`. A flake holds functions, so pass its `outPath`.
+`address`. A flake holds functions, so pass its `outPath`.
 
-The result of `cached` is plain data, so it's an input like any other. That
+The result of `cache` is plain data, so it's an input like any other. That
 stops a change from spreading. If one call runs again and returns the same
 list, the calls that take the list are found on disk.
 
@@ -187,7 +187,7 @@ at the end:
 
 ```nix
 let
-  plan = builtins.cached { src = ./foo; } (
+  plan = builtins.cache { src = ./foo; } (
     { src }:
     {
       name = "foo";
@@ -237,8 +237,8 @@ Nix has neither builtin. A call is an ordinary application with a cache
 around it, so a file can define them where they're missing:
 
 ```nix
-cached = builtins.cached or (inputs: f: f inputs);
-addressed = builtins.addressed or (inputs: f: f inputs);
+cache = builtins.cache or (inputs: f: f inputs);
+address = builtins.address or (inputs: f: f inputs);
 ```
 
 The values are the same, apart from what this page says about paths,

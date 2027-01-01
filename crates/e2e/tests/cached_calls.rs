@@ -1,4 +1,4 @@
-//! `builtins.cached` and `builtins.addressed`
+//! `builtins.cache` and `builtins.address`
 //! (docs/explanation/cached-calls.md): what finds a call again, what a call
 //! may read, and that its result is the one an ordinary evaluation gives.
 #![cfg(unix)]
@@ -86,7 +86,7 @@ impl Project {
 
 #[rstest]
 fn a_call_runs_again_only_for_what_it_takes(project: Project) {
-    let call = "builtins.cached { src = ./src; n = 2; } ({ src, n }:
+    let call = "builtins.cache { src = ./src; n = 2; } ({ src, n }:
       map (name: { inherit name n; }) (builtins.attrNames (builtins.readDir src)))";
     project.write("src/a", "one");
     project.write("other", "one");
@@ -121,7 +121,7 @@ fn a_call_runs_again_only_for_what_it_takes(project: Project) {
 /// They decide what a call prints.
 #[rstest]
 fn a_call_runs_again_under_other_lint_settings(project: Project) {
-    let args = ["-E", "builtins.cached { } (_: 1)"];
+    let args = ["-E", "builtins.cache { } (_: 1)"];
     assert_eq!(project.get(&args).1, (0, 1));
     assert_eq!(project.get(&args).1, (1, 0));
     let off = [&["--lint", "dir-copy-unfiltered=off"][..], &args].concat();
@@ -134,12 +134,12 @@ fn a_call_runs_again_under_other_lint_settings(project: Project) {
 #[case::whole("i.src", "./src")]
 #[case::joined("i.src + \"\"", "./src")]
 #[case::dot("i.src + \"/.\"", "./src")]
-#[case::again("builtins.cached { inherit (i) src; } (i: i.src)", "./src")]
+#[case::again("builtins.cache { inherit (i) src; } (i: i.src)", "./src")]
 #[case::below("i.src + \"/d\"", "./src/d")]
 fn a_path_input_has_one_store_path(project: Project, #[case] body: &str, #[case] same: &str) {
     project.write("src/d/x", "x");
     let copy = "path: [ \"${path}\" (builtins.toJSON path) ]";
-    let call = format!("builtins.cached {{ src = ./src; }} (i: ({copy}) ({body}))");
+    let call = format!("builtins.cache {{ src = ./src; }} (i: ({copy}) ({body}))");
     let want = project.get(&["-E", &format!("({copy}) {same}")]).0;
     assert_eq!(project.get(&["-E", &call]).0, want);
     let (out, (_, ran)) = project.get(&["-E", &call]);
@@ -160,7 +160,7 @@ fn a_shared_input_with_a_finding_is_walked_once(project: Project) {
             else let below = builtins.elemAt nodes (i - 1); in { name = pad + toString i; l = below; r = below; }) 41;
           plan = builtins.elemAt nodes 40;
           slow = builtins.foldl' (a: b: a + b) 0 (builtins.genList (i: i) 3000000);
-        in [ slow ] ++ map (j: builtins.cached { inherit j plan; } ({ plan, j }: builtins.stringLength plan.name + j))
+        in [ slow ] ++ map (j: builtins.cache { inherit j plan; } ({ plan, j }: builtins.stringLength plan.name + j))
           (builtins.genList (i: i) 8)"#,
     );
     for workers in ["1", "4"] {
@@ -179,7 +179,7 @@ fn a_shared_input_with_a_finding_is_walked_once(project: Project) {
 /// read before.
 #[rstest]
 fn the_hash_of_a_function_does_not_depend_on_what_ran_before(project: Project) {
-    let call = "builtins.cached { a = 1; } ({ a, b ? 2, ... }@args:
+    let call = "builtins.cache { a = 1; } ({ a, b ? 2, ... }@args:
       let zebra = a; apple = b; mango = zebra + apple; in
       rec { inherit (args) a; zoo = mango; ant = zoo + (let inner = apple; also = 1; in inner + also); })";
     project.write("one.nix", call);
@@ -222,7 +222,7 @@ fn checkouts_share_calls_by_what_is_on_disk(project: Project) {
     let get = |dir: &Path| {
         let src = dir.join("src");
         let expr = format!(
-            "builtins.cached {{ src = {}; }} ({{ src }}: builtins.readFile (src + \"/a\"))",
+            "builtins.cache {{ src = {}; }} ({{ src }}: builtins.readFile (src + \"/a\"))",
             src.display()
         );
         project.get(&["-E", &expr])
@@ -246,9 +246,9 @@ fn a_call_sees_what_is_on_disk_in_a_repository(project: Project) {
     git(&["add", "-A"]);
     git(&["commit", "-qm", "one"]);
     let read = "{ src }: map (n: builtins.readFile (src + \"/${n}\")) (builtins.attrNames (builtins.readDir src))";
-    let whole = format!("builtins.cached {{ src = ./src; }} ({read})");
+    let whole = format!("builtins.cache {{ src = ./src; }} ({read})");
     let filtered = format!(
-        "builtins.cached {{ src = builtins.path {{ path = ./src; name = \"src\";
+        "builtins.cache {{ src = builtins.path {{ path = ./src; name = \"src\";
           filter = p: _: ! builtins.elem (baseNameOf p) [ \"keep.nix\" \"b.log\" ]; }}; }} ({read})"
     );
     let get = |files: &[&str], filtered_runs: bool| {
@@ -284,7 +284,7 @@ fn a_call_sees_what_is_on_disk_in_a_repository(project: Project) {
 fn runs_at_the_same_time_share_one_store(project: Project) {
     let expr = |run: u32| {
         format!(
-            "map (i: builtins.cached {{ i = {run} * 100 + i; }} ({{ i }}: i * 2)) (builtins.genList (i: i) 100)"
+            "map (i: builtins.cache {{ i = {run} * 100 + i; }} ({{ i }}: i * 2)) (builtins.genList (i: i) 100)"
         )
     };
     let all = |calls: (u32, u32)| {
@@ -304,9 +304,9 @@ fn an_equal_result_stops_a_change(project: Project) {
     project.write(
         "default.nix",
         r#"let
-          words = builtins.cached { text = ./text; } ({ text }:
+          words = builtins.cache { text = ./text; } ({ text }:
             builtins.filter builtins.isString (builtins.split "[ \n]+" (builtins.readFile text)));
-        in builtins.cached { inherit words; } ({ words }: builtins.length words)"#,
+        in builtins.cache { inherit words; } ({ words }: builtins.length words)"#,
     );
     project.write("text", "a b c");
     assert_eq!(project.get(&["default.nix"]), ("3".into(), (0, 2)));
@@ -318,8 +318,8 @@ fn an_equal_result_stops_a_change(project: Project) {
 fn an_inner_call_is_found_when_the_outer_one_runs(project: Project) {
     let nix = |n: u32| {
         format!(
-            "builtins.cached {{ n = {n}; }} ({{ n }}:
-               n + builtins.cached {{ m = 5; }} ({{ m }}: m * m))"
+            "builtins.cache {{ n = {n}; }} ({{ n }}:
+               n + builtins.cache {{ m = 5; }} ({{ m }}: m * m))"
         )
     };
     project.write("default.nix", &nix(1));
@@ -334,8 +334,8 @@ fn an_inner_call_is_found_when_the_outer_one_runs(project: Project) {
 fn an_addressed_input_has_one_hash(project: Project) {
     let expr = |first: &str| {
         format!(
-            "let pkgs = builtins.addressed {{ n = 1; }} ({{ n }}: {{ f = x: x + n; }});
-             in {first} (builtins.cached {{ inherit pkgs; }} ({{ pkgs }}: pkgs.f 1))"
+            "let pkgs = builtins.address {{ n = 1; }} ({{ n }}: {{ f = x: x + n; }});
+             in {first} (builtins.cache {{ inherit pkgs; }} ({{ pkgs }}: pkgs.f 1))"
         )
     };
     let first = project.get(&["-E", &expr("builtins.seq (pkgs.f 2)")]);
@@ -346,53 +346,53 @@ fn an_addressed_input_has_one_hash(project: Project) {
 
 #[rstest]
 #[case::variable(
-    "let y = 1; in cached { } (_: [ y ])",
+    "let y = 1; in cache { } (_: [ y ])",
     "uses the variable 'y' from outside it"
 )]
 #[case::with(
-    "with { y = 1; }; cached { } (_: x: y)",
+    "with { y = 1; }; cache { } (_: x: y)",
     "uses the variable 'y' from outside it"
 )]
-#[case::path_literal("cached { } (_: builtins.readFile ./secret)", "reads only its inputs")]
-#[case::directory("cached { } (_: builtins.readDir ./.)", "reads only its inputs")]
-#[case::absolute("cached { } (_: import \"/etc/x.nix\")", "reads only its inputs")]
+#[case::path_literal("cache { } (_: builtins.readFile ./secret)", "reads only its inputs")]
+#[case::directory("cache { } (_: builtins.readDir ./.)", "reads only its inputs")]
+#[case::absolute("cache { } (_: import \"/etc/x.nix\")", "reads only its inputs")]
 #[case::above(
-    "cached { s = ./src; } (i: builtins.readFile (i.s + \"/../../secret\"))",
+    "cache { s = ./src; } (i: builtins.readFile (i.s + \"/../../secret\"))",
     "secret"
 )]
-#[case::interpolated("cached { } (_: \"${./secret}\")", "reads only its inputs")]
+#[case::interpolated("cache { } (_: \"${./secret}\")", "reads only its inputs")]
 #[case::taken_by_another_call(
-    "seq (cached { s = ./src; } (i: builtins.readFile (i.s + \"/up.nix\"))) (cached { } (_: \"${./src}\"))",
+    "seq (cache { s = ./src; } (i: builtins.readFile (i.s + \"/up.nix\"))) (cache { } (_: \"${./src}\"))",
     "reads only its inputs"
 )]
-#[case::search_path("cached { } (_: <x>)", "only an impure evaluation has")]
-#[case::time("cached { } (_: builtins.currentTime)", "'currentTime' missing")]
-#[case::folded_time("cached { } (_: __currentTime)", "only an impure evaluation has")]
+#[case::search_path("cache { } (_: <x>)", "only an impure evaluation has")]
+#[case::time("cache { } (_: builtins.currentTime)", "'currentTime' missing")]
+#[case::folded_time("cache { } (_: __currentTime)", "only an impure evaluation has")]
 #[case::store_path(
-    "cached { } (_: builtins.storePath \"/nix/store/x\")",
+    "cache { } (_: builtins.storePath \"/nix/store/x\")",
     "not allowed in a cached"
 )]
-#[case::fetch("cached { } (_: builtins.fetchurl \"https://example.org\")", "sha256")]
+#[case::fetch("cache { } (_: builtins.fetchurl \"https://example.org\")", "sha256")]
 #[case::flake(
-    "cached { } (_: builtins.getFlake (toString ./.))",
+    "cache { } (_: builtins.getFlake (toString ./.))",
     "not allowed in a cached call"
 )]
 #[case::unknown_store_path(
-    "cached { } (_: builtins.pathExists \"/nix/store/00000000000000000000000000000000-x\")",
+    "cache { } (_: builtins.pathExists \"/nix/store/00000000000000000000000000000000-x\")",
     "reads only its inputs"
 )]
 #[case::imported(
-    "cached { s = ./src; } (i: import (i.s + \"/up.nix\"))",
+    "cache { s = ./src; } (i: import (i.s + \"/up.nix\"))",
     "reads only its inputs"
 )]
-#[case::addressed(
-    "(addressed { } (_: { v = builtins.readFile ./secret; })).v",
+#[case::address(
+    "(address { } (_: { v = builtins.readFile ./secret; })).v",
     "reads only its"
 )]
 fn a_call_reads_only_its_inputs(project: Project, #[case] expr: &str, #[case] why: &str) {
     project.write("secret", "secret");
     project.write("src/up.nix", "builtins.readFile ../secret");
-    let expr = format!("let inherit (builtins) addressed cached seq; in {expr}");
+    let expr = format!("let inherit (builtins) address cache seq; in {expr}");
     let args = ["--impure", "-I", "x=/x", "-E", &expr];
     // twice: a refusal is not stored either
     for _ in 0..2 {
@@ -409,30 +409,27 @@ fn a_call_reads_only_its_inputs(project: Project, #[case] expr: &str, #[case] wh
 #[case("__curPos", "null")]
 #[case("builtins.unsafeGetAttrPos \"a\" { a = 1; }", "null")]
 fn what_a_run_decides_is_hidden(project: Project, #[case] body: &str, #[case] want: &str) {
-    let expr = format!("builtins.cached {{ }} (_: {body})");
+    let expr = format!("builtins.cache {{ }} (_: {body})");
     let args = ["--impure", "-I", "x=/x", "-E", &expr];
     assert_eq!(project.get(&args).0, want);
 }
 
 #[rstest]
-#[case::input("cached { a = [ (x: x) ]; } (_: 1)", "a function has no content")]
-#[case::result("cached { } (_: { a = x: x; })", "a function has no content")]
-#[case::flake("cached { f._type = \"flake\"; } (_: 1)", "pass its 'outPath'")]
+#[case::input("cache { a = [ (x: x) ]; } (_: 1)", "a function has no content")]
+#[case::result("cache { } (_: { a = x: x; })", "a function has no content")]
+#[case::flake("cache { f._type = \"flake\"; } (_: 1)", "pass its 'outPath'")]
 #[case::other_out_path(
     "let d = derivation { name = \"d\"; system = \"x\"; builder = \"b\"; }; in
-     cached { d = d // { outPath = \"${d}/lib\"; }; } (i: \"${i.d}\")",
+     cache { d = d // { outPath = \"${d}/lib\"; }; } (i: \"${i.d}\")",
     "whose 'outPath' was replaced"
 )]
 #[case::addressed_result(
-    "cached { } (_: [ (builtins.addressed { } (_: { a = 1; })) ])",
-    "holds a result of 'builtins.addressed'"
+    "cache { } (_: [ (builtins.address { } (_: { a = 1; })) ])",
+    "holds a result of 'builtins.address'"
 )]
-#[case::cycle(
-    "let a = { b = a; }; in cached { inherit a; } (_: 1)",
-    "stack overflow"
-)]
+#[case::cycle("let a = { b = a; }; in cache { inherit a; } (_: 1)", "stack overflow")]
 fn a_value_without_a_hash_is_refused(project: Project, #[case] expr: &str, #[case] why: &str) {
-    let expr = format!("let inherit (builtins) addressed cached; in {expr}");
+    let expr = format!("let inherit (builtins) address cache; in {expr}");
     let err = project.fails(&["-E", &expr]);
     assert!(err.contains(why), "{err}");
     let err = project.fails(&["--no-call-cache", "-E", &expr]);
@@ -463,7 +460,7 @@ let
   after = r: (derivation { name = "after"; system = "x"; builder = "/b"; dep = r.out; script = r.script; }).drvPath;
 in {
   plain = let r = body inputs; in { show = show r; after = after r; };
-  call = let r = builtins.cached inputs BODY; in { show = show r; after = after r; };
+  call = let r = builtins.cache inputs BODY; in { show = show r; after = after r; };
 }
 "#;
 
@@ -490,7 +487,7 @@ fn a_derivation_is_what_import_of_its_drv_gives(project: Project) {
       let
         d = derivation { name = "d"; system = "x"; builder = "/b"; outputs = [ "out" "dev" ]; };
         d' = d // { meta = { }; override = x: x; dev = d.dev // { outputSpecified = true; }; };
-        get = builtins.cached { d = d'; dev = d'.dev; } ({ d, dev }: {
+        get = builtins.cache { d = d'; dev = d'.dev; } ({ d, dev }: {
           names = map builtins.attrNames [ d dev ];
           paths = [ "${d}" "${d.dev}" "${dev}" ];
           inherit (dev) outputName;
@@ -529,11 +526,11 @@ fn a_file_that_a_found_call_made_can_be_read(project: Project) {
     project.write(
         "default.nix",
         r#"let
-          file = builtins.cached { n = 1; } ({ n }: builtins.toFile "f" "n ${toString n}");
-          tree = builtins.cached { src = ./src; } ({ src }: builtins.path {
+          file = builtins.cache { n = 1; } ({ n }: builtins.toFile "f" "n ${toString n}");
+          tree = builtins.cache { src = ./src; } ({ src }: builtins.path {
             path = src; name = "tree"; filter = path: _: baseNameOf path != "skip";
           });
-          outer = builtins.cached { inherit file; } ({ file }: { text = builtins.readFile file; inherit file; });
+          outer = builtins.cache { inherit file; } ({ file }: { text = builtins.readFile file; inherit file; });
         in {
           file = builtins.readFile file;
           tree = [ (import "${tree}/sub/x.nix") (builtins.attrNames (builtins.readDir tree)) ];
@@ -548,7 +545,7 @@ fn a_file_that_a_found_call_made_can_be_read(project: Project) {
 
 #[rstest]
 fn a_call_that_prints_runs_every_time(project: Project) {
-    let expr = "builtins.cached { } (_: builtins.trace \"hello\" (builtins.warn \"careful\" 1))";
+    let expr = "builtins.cache { } (_: builtins.trace \"hello\" (builtins.warn \"careful\" 1))";
     for _ in 0..2 {
         let r = project.eval(&["-E", expr]);
         assert_eq!((&*r.out, r.calls()), ("1", (0, 1)));
@@ -571,7 +568,7 @@ fn a_path_is_read_as_the_code_it_comes_from(project: Project) {
     project.write("data", "mine");
     project.write(
         "default.nix",
-        "let lib = builtins.addressed { src = ./lib; } ({ src }: import src);
+        "let lib = builtins.address { src = ./lib; } ({ src }: import src);
          in [ (lib.load ./mine.nix) (import lib.own) ]",
     );
     let r = project.eval(&["default.nix"]);
@@ -585,10 +582,10 @@ fn many_calls_on_many_workers_agree_with_one(project: Project) {
     project.write(
         "default.nix",
         r#"let
-          pkgs = builtins.addressed { n = 7; } ({ n }: {
+          pkgs = builtins.address { n = 7; } ({ n }: {
             mk = name: dep: derivation { inherit name dep; system = "x"; builder = "/b"; k = toString n; };
           });
-          chain = i: if i == 0 then null else builtins.cached { inherit pkgs i; dep = chain (i / 2); }
+          chain = i: if i == 0 then null else builtins.cache { inherit pkgs i; dep = chain (i / 2); }
             ({ pkgs, i, dep }: pkgs.mk "d${toString i}" dep);
         in map (i: (chain i).drvPath) (builtins.genList (i: i + 1) 200)"#,
     );
@@ -613,7 +610,7 @@ fn a_found_derivation_builds() {
           run = name: script: args: derivation (args // {
             inherit name; system = "@SYSTEM@"; builder = "@SHELL@"; args = [ "-c" script ];
           });
-          lib = builtins.cached { src = ./src; } ({ src }: derivation {
+          lib = builtins.cache { src = ./src; } ({ src }: derivation {
             name = "lib"; system = "@SYSTEM@"; builder = "@SHELL@"; inherit src;
             args = [ "-c" "read -r x < $src/file || true; echo \"lib $x\" > $out" ];
           });

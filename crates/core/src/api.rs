@@ -73,7 +73,7 @@ pub struct EvalArgs {
     pub no_tracing_cache: bool,
     /// `--no-ir-cache` or `IETS_CACHE=0`: compile every import from source.
     pub no_ir_cache: bool,
-    /// `--no-call-cache` or `IETS_CACHE=0`: run every `builtins.cached`.
+    /// `--no-call-cache` or `IETS_CACHE=0`: run every `builtins.cache`.
     pub no_call_cache: bool,
     pub cache_dir: Option<String>,
     /// `eval-jobs --flake DIR` with no fragment: the whole `callFlake` result,
@@ -181,7 +181,7 @@ impl EvalArgs {
         IrCache::locate(self.cache_dir.as_deref(), self.timings).map(Arc::new)
     }
 
-    /// The results of `builtins.cached`, of `--no-call-cache` and
+    /// The results of `builtins.cache`, of `--no-call-cache` and
     /// `--cache-dir`. With `--dump-drvs` every call runs, because its
     /// derivations are asked for.
     pub fn calls(&self) -> Option<Arc<CallStore>> {
