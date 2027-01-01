@@ -9,6 +9,7 @@ directory with no daemon and no signature.
 | store | default root | entry | keyed on |
 |---|---|---|---|
 | compiled IR | `~/.cache/iets/ir` | one file | build id, system, store directory, `pure-eval`, lint levels, source |
+| cached calls | `~/.cache/iets/calls` | part of one file for each run | the function and the inputs of one `builtins.cached`, build id, store directory, lint levels ([Cached calls](cached-calls.md)) |
 | tracing runs | `~/.cache/iets/trace` | one file in a directory | the whole command; for the count of a revision, the SCM and the revision |
 | fetched inputs | `~/.cache/iets/inputs` | one file | the store path the lock implies |
 | Git clones | `~/.cache/iets/git` | one bare repository | the URL |
@@ -16,9 +17,9 @@ directory with no daemon and no signature.
 | fetched revisions | `~/.cache/iets/revs` | one file | the URL of the archive |
 | build outputs | `~/.cache/iets/outputs` | one directory | the output's store path |
 
-`--no-tracing-cache` and `--no-ir-cache` turn off one cache each, and
-`--no-cache`, `IETS_CACHE=0` and the `cache` setting turn off both. Nothing
-turns off the input store, because a run needs the input's bytes.
+`--no-tracing-cache`, `--no-ir-cache` and `--no-call-cache` turn off one cache
+each, and `--no-cache`, `IETS_CACHE=0` and the `cache` setting turn off all
+three. Nothing turns off the input store, because a run needs the input's bytes.
 `--cache-dir DIR` moves everything iets keeps there.
 
 `~/.cache/iets/roots` holds the GC roots iets owns

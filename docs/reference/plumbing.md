@@ -41,8 +41,8 @@ same evaluation flags as the other commands (`docs/reference/commands.md`):
 `-E EXPR`, `FILE` (or `-f FILE`, the same thing), `FLAKEREF[#FRAGMENT]`,
 `-A PATH`, `--arg`, `--argstr`, `-I`, `--impure`/`--pure-eval`,
 `--option`, `--workers`, `--no-tracing-cache`, `--no-ir-cache`,
-`--no-cache`, `--cache-dir`, `--log-format`, `--show-trace`,
-`--dump-drvs`.
+`--no-call-cache`, `--no-cache`, `--cache-dir`, `--log-format`,
+`--show-trace`, `--dump-drvs`.
 
 `-A PATH` and a flake fragment walk the value as Nix does
 (`attr-path.cc:findAlongAttrPath`), calling each function they stand on, so

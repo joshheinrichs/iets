@@ -37,12 +37,10 @@ use std::sync::Arc;
 use crate::compile::canon_path;
 use crate::eval::{Error, ErrorKind, EvalResult, Evaluator, Pos, bail};
 use crate::lint::{LintId, purity};
-use crate::source::scm;
+use crate::source::{scm, tree_hash};
 use crate::store::hash::{HashAlgo, Hasher};
 use crate::store::locate::references_in;
-use crate::store::nar::{
-    FileType, PathFilter, TreeSink, TreeWriter, nar_hash_filtered, visit_path,
-};
+use crate::store::nar::{FileType, PathFilter, TreeSink, TreeWriter, visit_path};
 use crate::store::path::{StorePath, split_store_path};
 use crate::store::source::{SourceOrigin, Src, SrcPath};
 use crate::trace::{self, Kind, Obs};
@@ -301,6 +299,9 @@ pub fn located(
 /// directory the root flake was copied from. The tree's filter then hides
 /// what the copy does not hold, as it does for a read.
 fn in_root_tree(ev: &Evaluator, path: &[u8]) -> Option<Vec<u8>> {
+    if ev.sealed {
+        return None;
+    }
     let (sp, dir) = ev.known.root_tree()?;
     let dir = sys::path_to_internal(&dir);
     let dir: &[u8] = dir.strip_suffix(b"/").unwrap_or(&dir);
@@ -335,6 +336,9 @@ pub fn local_source(ev: &Evaluator, path: &[u8], pos: Pos) -> EvalResult<(Vec<u8
 /// the working tree that is its root: the user chose the `.git` there, and the
 /// tree can hold any other one.
 pub fn own_repository(ev: &Evaluator, path: &[u8], pos: Pos) -> EvalResult<PathBuf> {
+    if ev.sealed {
+        return Err(forbidden(ev, path, pos));
+    }
     if ev.pure() {
         let (res, _) = local_source(ev, path, pos)?;
         let root = match ev.known.root_tree() {
@@ -357,6 +361,9 @@ pub fn own_repository(ev: &Evaluator, path: &[u8], pos: Pos) -> EvalResult<PathB
 /// The name of the mode that refused a read, for error messages.
 /// `restrict-eval` wins because `--impure` does not turn it off.
 pub(crate) fn mode_name(ev: &Evaluator) -> &'static str {
+    if ev.sealed {
+        return "a cached call, which reads only its inputs";
+    }
     match ev.restrict_eval() {
         true => "restricted mode",
         false => "pure evaluation mode (use '--impure' to override)",
@@ -801,6 +808,9 @@ pub fn copy_path_to_store(
     path: &'static [u8],
     pos: Pos,
 ) -> EvalResult<&'static [u8]> {
+    if ev.sealed && !allowed(ev, path) {
+        return Err(forbidden(ev, path, pos));
+    }
     if let Some(sp) = ev.src_to_store.get(path) {
         return Ok(sp);
     }
@@ -874,8 +884,9 @@ pub fn copy_path_to_store(
                 }
                 keep
             };
+            let calls = ev.calls.tree_store();
             let (hash, nar_size) =
-                nar_hash_filtered(&local, HashAlgo::Sha256, &mut filter).map_err(copy_err)?;
+                tree_hash::nar_hash(calls.as_deref(), &local, &mut filter).map_err(copy_err)?;
             let digest = trace::hash_to_digest(&hash);
             match accepted.as_deref() {
                 Some(set) => ev.trace().tree_external(&local, digest, set, fp),

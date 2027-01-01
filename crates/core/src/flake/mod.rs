@@ -451,7 +451,7 @@ fn load_flake_tree(
     // one is there only with `fetch-tree` or `flakes` (`builtins::exposed`),
     // and `call-flake.nix` needs it either way
     let fetch_sym = ev.sym(b"fetchTree");
-    let fetch_tree = ev.arena.mk_primop("fetchTree", 1, fetch_tree, fetch_sym);
+    let fetch_tree = (ev.arena).mk_primop("fetchTree", 1, fetch_tree, fetch_sym, false);
     ev.apply(call_flake, &[lock_str, overrides, fetch_tree], pos)
 }
 
@@ -463,6 +463,13 @@ fn load_flake_tree(
 /// base directory, and getFlake passes none. A virtual copy stands for its
 /// local tree.
 pub fn get_flake(ev: &mut Evaluator, args: &[Word], pos: Pos) -> EvalResult<Word> {
+    if ev.sealed {
+        return Err(EvalError::boxed(
+            ErrorKind::Eval,
+            "'builtins.getFlake' is not allowed in a cached call",
+            pos,
+        ));
+    }
     ev.demand_during_dump()?;
     let s = ev.force_string_no_ctx(
         args[0],

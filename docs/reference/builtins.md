@@ -31,7 +31,9 @@ Every builtin that is not in this table works as it does in Nix.
 
 | name | status | notes |
 |---|---|---|
+| `addressed` | works | Only in iets. `addressed inputs function` is any value, identified by its inputs and its code, so that `cached` can take it (`docs/explanation/cached-calls.md`). |
 | `break` | works | Forces its argument. Nix returns the argument unforced. |
+| `cached` | works | Only in iets. `cached inputs function` keeps the result of the call on disk for later runs (`docs/explanation/cached-calls.md`). |
 | `currentSystem` | works | Not there in pure evaluation, as in Nix. |
 | `currentTime` | works | Not there in pure evaluation, as in Nix. |
 | `derivation` | works | See `derivationStrict`. |

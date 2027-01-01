@@ -15,7 +15,7 @@ use indexmap::{IndexMap, map::Entry};
 
 use crate::sys::tmp;
 
-use super::{Registry, drv_options, store_hooks};
+use super::{Registry, cached, drv_options, store_hooks};
 use crate::eval::{Error, ErrorKind, EvalResult, Evaluator, Pos, bail};
 use crate::lint::{LintId, coerce, purity};
 use crate::parallel::shared::SharedMap;
@@ -151,6 +151,11 @@ fn drv_references(drv: &Derivation) -> BTreeSet<StorePath> {
 }
 
 impl DrvState {
+    /// Whether the run was asked for the text of its derivations.
+    pub(crate) fn keeps_text(&self) -> bool {
+        self.keep_aterm || self.keep_drv
+    }
+
     /// The `.drv` references of a known derivation, computed lazily from
     /// `parsed` when `keep_drv` skipped populating `DrvInfo::references`.
     pub(crate) fn references(&self, path: &StorePath) -> Option<BTreeSet<StorePath>> {
@@ -1346,6 +1351,7 @@ pub fn load_drv(ev: &Evaluator, p: &StorePath) -> Result<Derivation, DrvError> {
 /// Output names and `.drv` references of `p`: from this evaluation's table,
 /// else parsed from `/nix/store`.
 fn drv_info(ev: &mut Evaluator, p: &StorePath, pos: Pos) -> EvalResult<DrvInfo> {
+    cached::make(ev, p)?;
     if let Some(mut i) = ev.drv.drvs.get(p) {
         if i.references.is_empty()
             && ev.drv.keep_drv
@@ -1391,6 +1397,7 @@ fn drv_closure(
             todo.extend(info.references);
             Some(info.outputs)
         } else {
+            cached::make(ev, p)?;
             if let Some(o) = ev.known.origin(p)
                 && let Some(refs) = o.text_refs()
             {

@@ -3,7 +3,7 @@
 use super::Registry;
 use crate::eval::{self, ErrorKind, EvalResult, Evaluator, Pos, bail};
 use crate::parallel;
-use crate::runtime::{Ctx, Value, Word, ctx_to_arena};
+use crate::runtime::{Ctx, Seal, Value, Word, ctx_to_arena};
 
 use std::borrow::Cow;
 use std::cmp::Ordering;
@@ -286,7 +286,7 @@ fn dir_of(ev: &mut Evaluator, args: &[Word], pos: Pos) -> EvalResult<Word> {
     let w = ev.force(args[0])?;
     if let Value::Path(p) = w.view() {
         let d = eval::dir_of(p.path);
-        return Ok(ev.arena.mk_path(d));
+        return Ok(ev.arena.mk_path(d, Seal::of(p.seal.is_sealed())));
     }
     let mut ctx = Vec::new();
     let s = ev.coerce_to_string(

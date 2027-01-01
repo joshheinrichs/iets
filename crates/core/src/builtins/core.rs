@@ -1,10 +1,10 @@
 //! Import, types, control flow, errors, tracing, and introspection.
 
-use super::{Registry, derivation, paths};
+use super::{Registry, cached, derivation, paths};
 use crate::compile::ir::ParamIr;
 use crate::eval::{ErrorKind, EvalResult, Evaluator, Pos, bail};
 use crate::lint::purity;
-use crate::runtime::{Ctx, Value, Word, ctx_to_arena};
+use crate::runtime::{Ctx, Seal, Value, Word, ctx_to_arena};
 use crate::{log, parallel, print};
 
 pub fn register(r: &mut Registry) {
@@ -50,7 +50,11 @@ fn import_path(ev: &mut Evaluator, w: Word, pos: Pos) -> EvalResult<Vec<u8>> {
     ev.demand_during_dump()?;
     let w = ev.force(w)?;
     match w.view() {
-        Value::Path(p) => paths::import_target(ev, p.path.to_vec(), pos),
+        Value::Path(p) => {
+            ev.sealed = p.seal.is_sealed();
+            cached::make_path(ev, p.path)?;
+            paths::import_target(ev, p.path.to_vec(), pos)
+        }
         Value::String(s) => {
             purity::ifd(ev, s.ctx, pos)?;
             let p = paths::realise_path(ev, w, pos)?;
@@ -194,6 +198,7 @@ fn throw(ev: &mut Evaluator, args: &[Word], pos: Pos) -> EvalResult<Word> {
 }
 
 fn say(ev: &mut Evaluator, line: String) {
+    ev.calls.note_message();
     // parallel: helpers journal, the demand path prints
     if !parallel::journal(ev) {
         ev.lints.flush();
@@ -323,6 +328,13 @@ fn unsafe_get_attr_pos(ev: &mut Evaluator, args: &[Word], pos: Pos) -> EvalResul
     }
     match attrs.get(sym) {
         None => Ok(Word::NULL),
+        // the text of a call's function is hashed without its place
+        Some(a)
+            if ev.sealed
+                && !(ev.file_of(a.pos)).is_some_and(|(f, _)| ev.is_store_path_text(&f.path)) =>
+        {
+            Ok(Word::NULL)
+        }
         Some(a) => Ok(ev.mk_pos_attrs(a.pos)),
     }
 }
@@ -431,5 +443,5 @@ fn find_file(ev: &mut Evaluator, args: &[Word], pos: Pos) -> EvalResult<Word> {
         "while evaluating the second argument passed to builtins.findFile",
     )?;
     let p = ev.find_file(&entries, name, pos)?;
-    Ok(ev.arena.mk_path(&p))
+    Ok(ev.arena.mk_path(&p, Seal::of(ev.sealed)))
 }

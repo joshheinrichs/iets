@@ -27,6 +27,7 @@ use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use std::{fs, io, thread};
 
+use crate::callstore::CallStore;
 use crate::compile::cache::IrCache;
 use crate::session::Session;
 use crate::store::hash::is_nix32_char;
@@ -45,7 +46,7 @@ fn format(shape: Shape) -> &'static [u8] {
     match shape {
         Shape::StoreEntries => b"2",
         Shape::Dirs | Shape::ShardedFiles | Shape::Links => FORMAT,
-        Shape::Clones | Shape::Objects => b"1",
+        Shape::Clones | Shape::Objects | Shape::Packs => b"1",
     }
 }
 
@@ -183,6 +184,9 @@ pub enum Shape {
     Clones,
     /// One file per entry, named by its 64-hex sha256 (Git LFS objects).
     Objects,
+    /// One pack per run that stored something (`crate::callstore`), named
+    /// `<32 hex>.pack`.
+    Packs,
 }
 
 /// A sweep only ever removes something named like a key, so the store-level
@@ -200,6 +204,9 @@ fn is_key(name: &OsStr, shape: Shape) -> bool {
             b.len() == 52 && b.iter().all(|&c| is_nix32_char(c))
         }
         Shape::ShardedFiles => b.len() == 62 && b.iter().all(u8::is_ascii_hexdigit),
+        Shape::Packs => b
+            .strip_suffix(b".pack")
+            .is_some_and(|b| b.len() == 32 && b.iter().all(u8::is_ascii_hexdigit)),
     }
 }
 
@@ -688,7 +695,7 @@ pub struct Swept {
 
 fn entry_size(path: &Path, shape: Shape) -> u64 {
     match shape {
-        Shape::ShardedFiles | Shape::StoreEntries | Shape::Objects => {
+        Shape::ShardedFiles | Shape::StoreEntries | Shape::Objects | Shape::Packs => {
             fs::metadata(path).map_or(0, |m| m.len())
         }
         Shape::Clones => tree_size(path),
@@ -706,7 +713,9 @@ fn entry_size(path: &Path, shape: Shape) -> u64 {
 fn drop_entry(path: &Path, shape: Shape, ttl: Duration) -> bool {
     match shape {
         Shape::Links => sysfs::remove_link(path).is_ok(),
-        Shape::ShardedFiles | Shape::StoreEntries | Shape::Objects => fs::remove_file(path).is_ok(),
+        Shape::ShardedFiles | Shape::StoreEntries | Shape::Objects | Shape::Packs => {
+            fs::remove_file(path).is_ok()
+        }
         Shape::Dirs => fs::remove_dir_all(path).is_ok(),
         Shape::Clones => drop_clone(path, ttl),
     }
@@ -801,7 +810,7 @@ fn sweep_dir(dir: &Path, shape: Shape, ttl: Duration, dry_run: bool, out: &mut S
 pub fn sweep(root: &Path, shape: Shape, ttl: Duration, dry_run: bool) -> Swept {
     let mut out = Swept::default();
     match shape {
-        Shape::Dirs | Shape::Links | Shape::Clones | Shape::Objects => {
+        Shape::Dirs | Shape::Links | Shape::Clones | Shape::Objects | Shape::Packs => {
             sweep_dir(root, shape, ttl, dry_run, &mut out);
         }
         Shape::StoreEntries => {
@@ -874,6 +883,9 @@ pub fn stores(cache_dir: Option<&str>) -> Vec<(PathBuf, Shape)> {
     }
     if let Some(c) = IrCache::locate(cache_dir, false) {
         v.push((c.root().to_path_buf(), Shape::ShardedFiles));
+    }
+    if let Some(c) = CallStore::locate(cache_dir, false) {
+        v.push((c.root().to_path_buf(), Shape::Packs));
     }
     if let Some(r) = treestore::locate(cache_dir) {
         v.push((r, Shape::StoreEntries));
@@ -961,7 +973,7 @@ mod tests {
         spool::encode_index(&spool::Node::Symlink(b"x".to_vec()), (&nar, 1))
     }
 
-    fn fixtures() -> [Fixture; 6] {
+    fn fixtures() -> [Fixture; 7] {
         // exhaustive, so a new shape needs a fixture here
         let _ = |s: Shape| match s {
             Shape::Dirs
@@ -969,7 +981,8 @@ mod tests {
             | Shape::StoreEntries
             | Shape::Links
             | Shape::Clones
-            | Shape::Objects => {}
+            | Shape::Objects
+            | Shape::Packs => {}
         };
         let root = |r: &Path| r.to_path_buf();
         [
@@ -1032,6 +1045,13 @@ mod tests {
             Fixture {
                 shape: Shape::Objects,
                 make: |r, i| file(r.join(hex(i, 64))),
+                age: back_date,
+                use_: touch,
+                litter: root,
+            },
+            Fixture {
+                shape: Shape::Packs,
+                make: |r, i| file(r.join(format!("{}.pack", hex(i, 32)))),
                 age: back_date,
                 use_: touch,
                 litter: root,

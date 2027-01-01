@@ -3,6 +3,7 @@
 use std::collections::HashSet;
 use std::time::Instant;
 
+use crate::builtins::cached;
 use crate::cli::{self, EvalArgs, render, report, run_for};
 use crate::eval::{Error, ErrorKind, Evaluator, Pos};
 use crate::trace::run::Cache;
@@ -141,6 +142,7 @@ fn eval_and_print(ev: &mut Evaluator, a: EvalArgs, cache: bool) -> Result<(Vec<u
     }
     if timings {
         eprintln!("eval: {:.3}s", t0.elapsed().as_secs_f64());
+        cached::report_timings(ev);
         treestore::report_timings();
     }
     Ok((out, sizes))

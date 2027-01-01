@@ -212,9 +212,35 @@ impl StringObj {
     }
 }
 
+/// Whose path a value is (docs/explanation/cached-calls.md).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+pub enum Seal {
+    /// Of ordinary code: a read of it follows the mode of the evaluation.
+    Open,
+    /// Of a cached call: only store paths can be read.
+    Sealed,
+    /// An input of a cached call. It is the store path of its own copy, so
+    /// a string with it names that path and copies nothing.
+    Input,
+}
+
+impl Seal {
+    #[inline]
+    pub(crate) fn of(sealed: bool) -> Seal {
+        if sealed { Seal::Sealed } else { Seal::Open }
+    }
+
+    #[inline]
+    pub(crate) fn is_sealed(self) -> bool {
+        self != Seal::Open
+    }
+}
+
 #[repr(C, align(8))]
 pub struct PathObj {
     pub kind: Kind,
+    pub seal: Seal,
     pub path: &'static [u8],
 }
 
@@ -324,8 +350,10 @@ pub type PrimFn = fn(&mut Evaluator, &[Word], Pos) -> Result<Word, Box<eval::Err
 pub struct PrimOpObj {
     pub kind: Kind,
     pub arity: u8,
+    /// A builtin of cached calls: it runs with `Evaluator::sealed` set.
+    pub sealed: bool,
     /// The interned `name`, for a profile frame. It sits in the padding
-    /// after `arity`, so the object is the same size with it.
+    /// after `sealed`, so the object is the same size with it.
     pub sym: Sym,
     pub name: &'static str,
     pub f: PrimFn,
@@ -1236,12 +1264,13 @@ impl Arena {
         c
     }
 
-    pub(crate) fn mk_path(&mut self, path: &[u8]) -> Word {
+    pub(crate) fn mk_path(&mut self, path: &[u8], seal: Seal) -> Word {
         self.stats
             .note(Stat::Path, size_of::<PathObj>() + path.len());
         let p = self.alloc_bytes(path);
         Word::from_ref(self.alloc(PathObj {
             kind: Kind::Path,
+            seal,
             path: p,
         }))
     }
@@ -1608,15 +1637,23 @@ impl Arena {
         env.mark_captured();
         #[cfg(feature = "stats2")]
         {
-            self.stats.census.lambda_closed += lam.closed as u64;
+            self.stats.census.lambda_closed += lam.closed() as u64;
         }
         Word::lambda_from_ref(self.alloc(LambdaObj { env, lam }))
     }
 
-    pub(crate) fn mk_primop(&mut self, name: &'static str, arity: u8, f: PrimFn, sym: Sym) -> Word {
+    pub(crate) fn mk_primop(
+        &mut self,
+        name: &'static str,
+        arity: u8,
+        f: PrimFn,
+        sym: Sym,
+        sealed: bool,
+    ) -> Word {
         Word::from_ref(self.alloc(PrimOpObj {
             kind: Kind::PrimOp,
             arity,
+            sealed,
             name,
             sym,
             f,

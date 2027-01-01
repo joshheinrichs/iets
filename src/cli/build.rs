@@ -16,6 +16,7 @@ use crate::argv;
 use crate::build::fixhash::{self, Answer};
 use crate::build::render::Style;
 use crate::build::{Outcome, Target};
+use crate::builtins::cached;
 use crate::cli::help::{arg_error, each_arg};
 use crate::cli::render::{self, text};
 use crate::cli::{
@@ -313,6 +314,7 @@ fn build_eval(
             ev.known.origins().len(),
             eval_time.as_secs_f64()
         );
+        cached::report_timings(ev);
     }
     if let Some(c) = &cache {
         c.write_build(ev, &roots);

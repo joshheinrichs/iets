@@ -56,7 +56,7 @@ struct Search {
     exclude: Vec<String>,
     native: bool,
     timings: bool,
-    /// `--no-tracing-cache`, `--no-ir-cache`, `--no-cache`, `--cache-dir` and
+    /// `--no-tracing-cache`, `--no-ir-cache`, `--no-call-cache`, `--no-cache`, `--cache-dir` and
     /// `--workers`, the block every evaluating command shares; `key_args`
     /// carries them on.
     cache: EvalArgs,

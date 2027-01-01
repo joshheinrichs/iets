@@ -602,7 +602,7 @@ mod tests {
             pos: Pos(0),
             name: None,
             arg: None,
-            closed: true,
+            outside: None,
             no_env: false,
             base: 0,
             frame: 1,

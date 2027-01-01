@@ -42,6 +42,9 @@ pub struct Ctx {
     pub tries: u32,
     /// The effects of the thunks this helper is forcing, innermost last.
     pub fx: force::Log,
+    /// How often this helper left an effect for the demand path, or read a
+    /// thunk that holds one.
+    pub effects: u32,
     pub slot: *mut sched::Slot,
     /// This fiber computes only what the sequential run computes too: the
     /// demand path, or a helper on a fan-out from a certain fiber whose
@@ -67,6 +70,7 @@ impl Default for Ctx {
             frames: 0,
             tries: 0,
             fx: force::Log::default(),
+            effects: 0,
             slot: ptr::null_mut(),
             certain: true,
             pending: false,
@@ -116,6 +120,7 @@ pub fn try_run<R: Send + 'static>(
     let Some(stack_size) = helper_stack_size(workers, ev.session()) else {
         let r = f(&mut ev);
         ev.lints.flush();
+        ev.calls.flush();
         return Ok(r);
     };
     // Every fiber, including the main one, borrows its worker's interner cache.
@@ -138,6 +143,7 @@ pub fn try_run<R: Send + 'static>(
             unsafe { force::init_ctx(ev, slot) };
             let r = f(ev);
             ev.lints.flush();
+            ev.calls.flush();
             if ev.session().settings().par_stats >= 2 {
                 for i in 0..ev.files.len() {
                     errln!(

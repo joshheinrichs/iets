@@ -317,6 +317,7 @@ pub fn eval_config_with(c: &Common, cfg: &Config, cache: &EvalArgs) -> EvalConfi
         .allowed_uris(cfg.allowed_uris())
         .search_path(full_includes(&c.flags.includes))
         .ir_cache(cache.ir_cache())
+        .calls(cache.calls())
         .lints(lint::Config::off())
         .lint_root(&entry)
 }

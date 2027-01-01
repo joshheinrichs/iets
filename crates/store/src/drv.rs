@@ -206,7 +206,7 @@ pub struct DrvHash {
 }
 
 impl DrvHash {
-    fn new(hashes: BTreeMap<String, Hash>, kind: DrvHashKind) -> DrvHash {
+    pub fn new(hashes: BTreeMap<String, Hash>, kind: DrvHashKind) -> DrvHash {
         let mut all = hashes.values();
         let first = all.next();
         let hex = first.filter(|f| all.all(|h| h == *f)).map(|f| {

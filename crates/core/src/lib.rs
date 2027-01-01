@@ -18,6 +18,7 @@ pub mod argv;
 pub mod build;
 pub mod builtins;
 pub mod cachefs;
+pub mod callstore;
 pub mod compile;
 pub mod config;
 pub mod display;

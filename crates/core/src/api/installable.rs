@@ -6,6 +6,7 @@ use std::collections::HashSet;
 use std::str::from_utf8;
 
 use crate::api::build::Root;
+use crate::builtins::cached;
 use crate::builtins::derivation::downstream_placeholder;
 use crate::builtins::strings::parse_drv_name_bytes;
 use crate::eval::{Error, ErrorKind, EvalResult, Evaluator, Pos};
@@ -371,7 +372,17 @@ fn drv_of(ev: &mut Evaluator, attrs: &'static AttrsObj) -> EvalResult<StorePath>
         ));
     };
     let dp = ev.force_string(dp.cell.get(), Pos::NONE, "while evaluating 'drvPath'")?;
-    parse_drv(dp.bytes)
+    built_root(ev, dp.bytes)
+}
+
+/// A derivation that a command goes on with: its closure is read from the
+/// tables of this evaluation.
+fn built_root(ev: &mut Evaluator, bytes: &[u8]) -> EvalResult<StorePath> {
+    let p = parse_drv(bytes)?;
+    if ev.drv.keeps_text() {
+        cached::make_closure(ev, &p)?;
+    }
+    Ok(p)
 }
 
 /// The `outputName` of a derivation attrset.
@@ -427,11 +438,11 @@ pub fn drv_roots(
                         ));
                     }
                     let out = String::from_utf8_lossy(output).into_owned();
-                    roots.push((parse_drv(root)?, Some(out)));
+                    roots.push((built_root(ev, root)?, Some(out)));
                     found = true;
                 }
                 Ctx::DrvDeep(drv) => {
-                    roots.push((parse_drv(drv)?, None));
+                    roots.push((built_root(ev, drv)?, None));
                     found = true;
                 }
                 Ctx::Opaque(_) | Ctx::Impure(_) => {}

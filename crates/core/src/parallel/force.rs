@@ -12,6 +12,7 @@ use std::time::Instant;
 use super::sched::{self, Driver, Runtime, Slot, Task, Worker};
 use super::thunk::{self, Claim};
 use super::{Ctx, fiber};
+use crate::builtins::cached;
 use crate::eval::{self, Error, ErrorKind, EvalResult, Evaluator, Pos};
 use crate::jobs;
 use crate::lint::Finding;
@@ -45,6 +46,10 @@ pub const T_JOB: u8 = 8;
 /// `outPath` is printed attribute by attribute.
 pub const T_LIST_JSON: u8 = 9;
 pub const T_ATTRS_JSON: u8 = 10;
+/// Inputs or results of a cached call, which are forced and hashed
+/// (`cached::identify`).
+pub const T_LIST_IDENTIFY: u8 = 11;
+pub const T_ATTRS_IDENTIFY: u8 = 12;
 /// Task kind flag: the fiber that runs it is certain (`Ctx::certain`).
 const CERTAIN: u8 = 0x80;
 const COERCE_BATCH: u32 = 4;
@@ -134,6 +139,7 @@ pub unsafe fn init_ctx(ev: &mut Evaluator, slot: *mut Slot) {
         frames: 0,
         tries: 0,
         fx: Log::default(),
+        effects: 0,
         slot,
         certain: s.is_main,
         pending: false,
@@ -242,8 +248,11 @@ fn read_speculated(ev: &mut Evaluator, cell: &Cell, st: Word) {
         if st == Word::SPECULATED_FX {
             release(ev, cell);
         }
-    } else if st == Word::SPECULATED_FX && ev.par.frames != 0 {
-        ev.par.fx.0.push(Effect::Read(cell as *const Cell as u64));
+    } else if st == Word::SPECULATED_FX {
+        ev.par.effects += 1;
+        if ev.par.frames != 0 {
+            ev.par.fx.0.push(Effect::Read(cell as *const Cell as u64));
+        }
     }
 }
 
@@ -490,9 +499,11 @@ pub fn defer(ev: &mut Evaluator, f: impl FnOnce(&mut Evaluator) + Send + 'static
 }
 
 pub(crate) fn defer_finding(ev: &mut Evaluator, finding: Finding) {
+    ev.calls.note_message();
     if ev.par.is_main || ev.par.frames == 0 {
         ev.lints.record(finding);
     } else {
+        ev.par.effects += 1;
         ev.par.fx.0.push(Effect::Lint(Box::new(finding)));
     }
 }
@@ -616,7 +627,7 @@ pub fn fanout_range(ev: &Evaluator, kind: u8, obj: Word, lo: usize, hi: usize, b
     let w = slot.worker();
     let cell = |i: usize| -> &'static Cell {
         match kind {
-            T_LIST_WHNF | T_LIST_DEEP | T_LIST_COERCE | T_LIST_JSON => {
+            T_LIST_WHNF | T_LIST_DEEP | T_LIST_COERCE | T_LIST_JSON | T_LIST_IDENTIFY => {
                 &obj.as_list().unwrap().cells()[i]
             }
             _ => &obj.as_attrs().unwrap().attrs()[i].cell,
@@ -638,6 +649,8 @@ pub fn fanout_range(ev: &Evaluator, kind: u8, obj: Word, lo: usize, hi: usize, b
                         | T_ATTRS_COERCE
                         | T_LIST_JSON
                         | T_ATTRS_JSON
+                        | T_LIST_IDENTIFY
+                        | T_ATTRS_IDENTIFY
                 );
             let t = Task {
                 kind: if certain { kind | CERTAIN } else { kind },
@@ -737,6 +750,36 @@ pub fn fanout_attrs_json(ev: &mut Evaluator, a: &'static AttrsObj) {
         let a = ev.arena.flat(a);
         fanout_batched(ev, T_ATTRS_JSON, Word::from_ref(a), a.len(), COERCE_BATCH);
     }
+}
+
+/// A list that `cached::identify` is about to walk.
+#[inline]
+pub(crate) fn fanout_list_identify(ev: &Evaluator, l: &'static ListObj) {
+    if ev.par.on && fanout_mask(ev) & 2 != 0 {
+        let n = l.len as usize;
+        fanout_batched(ev, T_LIST_IDENTIFY, Word::from_ref(l), n, COERCE_BATCH);
+    }
+}
+
+/// A set that `cached::identify` is about to walk.
+#[inline]
+pub(crate) fn fanout_attrs_identify(ev: &mut Evaluator, a: &'static AttrsObj) {
+    if ev.par.on && fanout_mask(ev) & 2 != 0 {
+        let a = ev.arena.flat(a);
+        let n = a.len();
+        fanout_batched(ev, T_ATTRS_IDENTIFY, Word::from_ref(a), n, COERCE_BATCH);
+    }
+}
+
+fn identify_step(ev: &mut Evaluator, c: &Cell, text: &mut Vec<u8>) -> bool {
+    if bail_requested(ev) {
+        return false;
+    }
+    if matches!(cell_state(c), CellState::Busy) {
+        return true;
+    }
+    text.clear();
+    cached::identify(ev, text, c.get()).is_ok() || resume(ev)
 }
 
 /// Helper-side coercion walk of a forced value. Never parks on busy
@@ -1020,6 +1063,21 @@ fn run_task(ev: &mut Evaluator, t: Task) {
                 }
             }
         }
+        T_LIST_IDENTIFY | T_ATTRS_IDENTIFY => {
+            let mut text = Vec::new();
+            for i in start..end {
+                let cell = match obj.view() {
+                    Value::List(l) => &l.cells()[i],
+                    Value::Attrs(a) => &a.attrs()[i].cell,
+                    _ => panic!("a task over neither a list nor a set"),
+                };
+                let go = identify_step(ev, cell, &mut text);
+                again(ev, t, i);
+                if !go {
+                    return;
+                }
+            }
+        }
         T_JOB => {
             let a = obj.as_attrs().expect("attrs task");
             jobs::prefetch_range(ev, a, start, end);
@@ -1076,7 +1134,7 @@ pub fn import_thunk(ev: &mut Evaluator, resolved: &[u8], end: &[u8], pos: Pos) -
     let paths = ev.mk_list(&[path, end]);
     let posw = Word::imm_int(pos.0 as i64);
     let s = ev.sym(b"importRaw");
-    let op = ev.arena.mk_primop("importRaw", 2, import_raw, s);
+    let op = (ev.arena).mk_primop("importRaw", 2, import_raw, s, ev.sealed);
     ev.arena.mk_thunk_app2(op, paths, posw)
 }
 
@@ -1226,7 +1284,7 @@ mod tests {
             let list = ev.eval_string(r#"[ (1 == "x") ]"#, b"/").unwrap();
             let child = list.as_list().unwrap().cells()[0].get();
             let name = ev.sym(b"deferredForce");
-            let op = ev.arena.mk_primop("deferredForce", 1, deferred_force, name);
+            let op = (ev.arena).mk_primop("deferredForce", 1, deferred_force, name, false);
             let thunk = ev.arena.mk_thunk_app(op, child);
             let list = ev.arena.mk_list(&[thunk]);
             speculate_first(ev, list);

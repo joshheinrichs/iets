@@ -3,6 +3,7 @@
 
 pub mod attrs;
 mod bits;
+pub mod cached;
 pub mod context;
 pub mod core;
 pub mod derivation;
@@ -17,9 +18,11 @@ pub mod store_hooks;
 pub mod strings;
 pub mod text;
 
+use crate::compile::Globals;
 use crate::eval::{Evaluator, Pos};
 use crate::runtime::{PrimFn, Word};
 use crate::syntax::symbol::Sym;
+use std::mem;
 
 pub struct Registry {
     pub ops: Vec<(&'static str, u8, PrimFn)>,
@@ -53,6 +56,22 @@ fn builtins_name(name: &'static str) -> &'static str {
 }
 
 pub fn install(ev: &mut Evaluator) {
+    ev.builtins_word = add_globals(ev, false);
+}
+
+/// The names of code in a cached call, whose builtins mark what they read
+/// (docs/explanation/cached-calls.md).
+fn sealed_globals(ev: &mut Evaluator) -> Globals {
+    let open = mem::take(&mut ev.globals);
+    ev.globals.sealed = true;
+    // compiled against `ev.globals`, as the names are not published yet
+    ev.as_sealed(false, |ev| add_globals(ev, true));
+    mem::replace(&mut ev.globals, open)
+}
+
+/// Fills `ev.globals`; returns `builtins`.
+fn add_globals(ev: &mut Evaluator, sealed: bool) -> Word {
+    let pure = ev.pure() || sealed;
     let mut r = Registry {
         ops: Vec::new(),
         consts: Vec::new(),
@@ -66,12 +85,13 @@ pub fn install(ev: &mut Evaluator) {
     context::register(&mut r);
     text::register(&mut r);
     derivation::register(&mut r);
+    cached::register(&mut r);
 
     r.constant("true", Word::TRUE);
     r.constant("false", Word::FALSE);
     r.constant("null", Word::NULL);
     // eval.cc:addConstant: the `impureOnly` ones do not exist when pure
-    if !ev.pure() {
+    if !pure {
         let sys = ev.mk_string(ev.current_system().as_bytes());
         r.constant("__currentSystem", sys);
     }
@@ -82,7 +102,12 @@ pub fn install(ev: &mut Evaluator) {
     let sd = ev.mk_string(&sd);
     r.constant("__storeDir", sd);
     let mut items = Vec::new();
-    for (prefix, path) in ev.search_path().to_vec() {
+    let search_path = if sealed {
+        Vec::new()
+    } else {
+        ev.search_path().to_vec()
+    };
+    for (prefix, path) in search_path {
         let p = ev.mk_string(&path);
         let pre = ev.mk_string(&prefix);
         let mut e = vec![(ev.s.path, Pos::NONE, p), (ev.s.prefix, Pos::NONE, pre)];
@@ -90,11 +115,9 @@ pub fn install(ev: &mut Evaluator) {
     }
     let np = ev.arena.mk_global_list(&items);
     r.constant("__nixPath", np);
-    if !ev.pure() {
+    if !pure {
         let s = ev.sym(b"currentTimeRaw");
-        let ct_op = ev
-            .arena
-            .mk_primop("currentTimeRaw", 1, text::current_time, s);
+        let ct_op = (ev.arena).mk_primop("currentTimeRaw", 1, text::current_time, s, false);
         let ct = ev.arena.mk_thunk_app(ct_op, Word::NULL);
         r.constant("__currentTime", ct);
     }
@@ -102,7 +125,7 @@ pub fn install(ev: &mut Evaluator) {
     let mut entries: Vec<(Sym, Pos, Word)> = Vec::new();
     for (name, arity, f) in &r.ops {
         let gsym = ev.sym(name.as_bytes());
-        let w = ev.arena.mk_primop(name, *arity, *f, gsym);
+        let w = ev.arena.mk_primop(name, *arity, *f, gsym, sealed);
         let bsym = ev.sym(builtins_name(name).as_bytes());
         entries.push((bsym, Pos::NONE, w));
         ev.globals.table.insert(gsym, w);
@@ -123,7 +146,6 @@ pub fn install(ev: &mut Evaluator) {
         .expect("builtin names are unique");
     let battrs = bw.as_attrs().unwrap();
     battrs.get(builtins_sym).unwrap().cell.set(bw);
-    ev.builtins_word = bw;
     ev.globals.table.insert(builtins_sym, bw);
     ev.globals.builtins = Some(battrs);
 
@@ -135,4 +157,5 @@ pub fn install(ev: &mut Evaluator) {
     let d = ev.eval(root, ir).expect("derivation.nix evaluates");
     battrs.get(derivation_sym).unwrap().cell.set(d);
     ev.globals.table.insert(derivation_sym, d);
+    bw
 }

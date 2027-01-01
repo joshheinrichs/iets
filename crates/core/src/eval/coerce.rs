@@ -4,10 +4,10 @@
 use std::borrow::Cow;
 
 use super::{Error, ErrorKind, EvalResult, Evaluator, Pos, bail};
-use crate::builtins::store_hooks;
+use crate::builtins::{cached, store_hooks};
 use crate::lint::{LintId, coerce};
 use crate::parallel::fanout_list_coerce;
-use crate::runtime::{Cell, Ctx, Taint, Value, ValueType, Word};
+use crate::runtime::{Cell, Ctx, PathObj, Seal, Taint, Value, ValueType, Word};
 
 impl Evaluator {
     /// Coerce a value to a string, collecting context into `ctx`.
@@ -88,8 +88,10 @@ impl Evaluator {
             }
             Value::Path(p) => {
                 if copy_to_store {
-                    let sp = self.copy_path_to_store(p.path, pos)?;
-                    coerce::path_copy(self, p.path, sp, pos)?;
+                    let sp = self.path_in_store(p, pos)?;
+                    if p.seal != Seal::Input {
+                        coerce::path_copy(self, p.path, sp, pos)?;
+                    }
                     ctx.push(Ctx::Opaque(sp));
                     Ok(Cow::Borrowed(sp))
                 } else {
@@ -204,6 +206,21 @@ impl Evaluator {
             e.add_trace(pos, err_ctx);
         }
         Err(Box::new(e))
+    }
+
+    /// The store path that a path is in a string.
+    pub(crate) fn path_in_store(
+        &mut self,
+        p: &'static PathObj,
+        pos: Pos,
+    ) -> EvalResult<&'static [u8]> {
+        if p.seal == Seal::Input {
+            return Ok(p.path);
+        }
+        self.as_sealed(p.seal.is_sealed(), |ev| {
+            cached::make_path(ev, p.path)?;
+            ev.copy_path_to_store(p.path, pos)
+        })
     }
 
     pub fn copy_path_to_store(

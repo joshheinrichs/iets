@@ -19,6 +19,7 @@ pub(crate) mod refs;
 mod remote;
 pub(crate) mod revs;
 pub mod scm;
+pub(crate) mod tree_hash;
 mod valid_paths;
 
 use std::collections::BTreeMap;

@@ -25,6 +25,7 @@ use std::str;
 use std::sync::atomic::AtomicUsize;
 use std::sync::{Mutex, OnceLock};
 
+use crate::builtins::cached;
 use crate::eval::{Error, ErrorKind, EvalResult, Evaluator, MAX_CALL_DEPTH, Pos};
 use crate::parallel::force::{
     CellState, T_JOB, bail_requested, fanout_range, stack_exhausted, stack_low, take_cell,
@@ -732,6 +733,9 @@ fn job_inner(ev: &mut Evaluator, a: &'static AttrsObj, path: &[String]) -> EvalR
                     format!("store path '{p}' is not a derivation"),
                     d.pos,
                 ));
+            }
+            if ev.drv.keeps_text() {
+                cached::make_closure(ev, &p)?;
             }
             (p, leaf)
         }

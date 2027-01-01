@@ -754,7 +754,7 @@ fn only_dynamic_names_capture_with(#[case] name: &str, #[case] closed: bool) {
     let Value::Lambda(lambda) = ev.eval_string(&src, b"/").unwrap().view() else {
         panic!("expected a lambda");
     };
-    assert_eq!(lambda.lam.closed, closed);
+    assert_eq!(lambda.lam.closed(), closed);
 }
 
 #[rstest]
@@ -782,7 +782,7 @@ fn folded_builtin_select_records_only_retained_reads(
     let Value::Lambda(lambda) = ev.eval(ev.root_env, ir).unwrap().view() else {
         panic!("expected a lambda");
     };
-    assert_eq!((lambda.lam.closed, used_home), (closed, home));
+    assert_eq!((lambda.lam.closed(), used_home), (closed, home));
 }
 
 #[test]

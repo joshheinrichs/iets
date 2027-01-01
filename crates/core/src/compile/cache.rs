@@ -21,20 +21,20 @@ use super::ir::{
     AttrElemIr, AttrsIr, BindIr, BindScope, DynBindIr, FormalIr, Ir, IrRef, LambdaIr, LetIr,
     ParamIr, SelectIr,
 };
-use super::{RelPath, resolve_relative_path};
+use super::{Globals, RelPath, resolve_relative_path};
 use crate::cachefs::{self, Shape};
 use crate::eval::{Evaluator, Pos};
 use crate::lint::allow::{Allows, Line};
 use crate::lint::{Diag, LintId};
 use crate::runtime::word::{TAG_IMM, TAG_INT};
-use crate::runtime::{self, Kind, Word};
+use crate::runtime::{self, Kind, Seal, Word};
 use crate::session::Session;
 use crate::syntax::symbol::{FileSymbols, FxHashMap, Sym};
 use crate::trace::key::BUILD_ID;
 use std::io::{self, Read};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Instant;
-use std::{fs, slice};
+use std::{fs, mem, slice};
 
 const MAGIC: &[u8; 8] = b"IETS_IR5";
 
@@ -186,11 +186,10 @@ impl IrCache {
     }
 
     /// Everything the compiler folds out of the evaluator's configuration is
-    /// here, or the entry of one configuration answers another one. The folds
-    /// store a constant by content, so `system`, `store_dir` and `pure` (which
-    /// removes the `impureOnly` names) are in the key; `nixVersion` and
-    /// `langVersion` follow the build id. Every other constant is looked up by name
-    /// on load, and a `~/` literal is never cached. `lint_key` is
+    /// here, or the entry of one configuration answers another one. `system`,
+    /// `store_dir`, `pure` and `sealed` change the names and the folded
+    /// constants; every other constant is looked up by name on load, and a
+    /// `~/` literal is never cached. `lint_key` is
     /// `lint::Config::compile_key`, whose warnings the entry carries.
     pub fn key(
         &self,
@@ -199,6 +198,7 @@ impl IrCache {
         store_dir: &[u8],
         lint_key: &str,
         pure: bool,
+        sealed: bool,
     ) -> String {
         let mut h = blake3::Hasher::new();
         for part in [
@@ -206,7 +206,7 @@ impl IrCache {
             system.as_bytes(),
             store_dir,
             lint_key.as_bytes(),
-            &[u8::from(pure)][..],
+            &[u8::from(pure), u8::from(sealed)][..],
         ] {
             // Public byte/string inputs may contain NUL; delimiters are ambiguous.
             h.update(&(part.len() as u64).to_le_bytes());
@@ -330,7 +330,8 @@ fn put_bytes(out: &mut Vec<u8>, b: &[u8]) {
 struct Ser<'a> {
     out: Vec<u8>,
     symbols: FileSymbols,
-    base: u32,
+    /// What positions are relative to; `None` leaves them out.
+    base: Option<u32>,
     /// Heap constant word -> (is a global, its name); built from the live tables.
     rev: FxHashMap<u64, (bool, Sym)>,
     /// Relative path literals compiled in this file, keyed by `Word::bits()`.
@@ -369,20 +370,11 @@ pub(crate) fn serialize_file(
     symbols: FileSymbols,
     rel_paths: &FxHashMap<u64, RelPath>,
 ) -> Option<Vec<u8>> {
-    let mut rev = FxHashMap::default();
-    if let Some(b) = ev.globals.builtins {
-        for a in b.iter() {
-            rev.insert(a.cell.get().bits(), (false, a.sym));
-        }
-    }
-    for (sym, w) in &ev.globals.table {
-        rev.insert(w.bits(), (true, *sym));
-    }
     let mut s = Ser {
         out: Vec::with_capacity(1 << 16),
         symbols,
-        base,
-        rev,
+        base: Some(base),
+        rev: named_words(&ev.globals),
         rel_paths,
         ok: true,
     };
@@ -412,6 +404,97 @@ pub(crate) fn serialize_file(
     Some(file)
 }
 
+/// Heap constant -> (is a global, its name).
+fn named_words(globals: &Globals) -> FxHashMap<u64, (bool, Sym)> {
+    let mut rev = FxHashMap::default();
+    if let Some(b) = globals.builtins {
+        for a in b.iter() {
+            rev.insert(a.cell.get().bits(), (false, a.sym));
+        }
+    }
+    for (sym, w) in &globals.table {
+        rev.insert(w.bits(), (true, *sym));
+    }
+    rev
+}
+
+/// The closed `lam` as code of a cached call, and bytes that are the same in
+/// every run for the same function. `None` when it names something such code
+/// does not have. Binding frames are in `Sym` id order, which depends on what
+/// the run interned before, so the bytes have them in name order.
+pub(crate) fn sealed_function(
+    ev: &mut Evaluator,
+    lam: &'static LambdaIr,
+) -> Option<(&'static LambdaIr, Vec<u8>)> {
+    let mut rev = named_words(&ev.globals);
+    rev.extend(named_words(ev.calls.world()));
+    let rel_paths = FxHashMap::default();
+    let mut ser = |ir, base| {
+        let mut s = Ser {
+            out: Vec::new(),
+            symbols: FileSymbols::default(),
+            base,
+            rev: mem::take(&mut rev),
+            rel_paths: &rel_paths,
+            ok: true,
+        };
+        s.node(ir);
+        rev = s.rev;
+        s.ok.then_some((s.out, s.symbols))
+    };
+    let root = ev.arena.alloc(Ir::Lambda(lam));
+    let (code, symbols) = ser(root, Some(0))?;
+    let syms: Vec<Sym> = symbols.iter().copied().collect();
+    let mut names = syms.clone();
+    names.sort_by(|a, b| ev.interner.name(*a).cmp(ev.interner.name(*b)));
+    let rank = (0..).zip(&names).map(|(i, s)| (*s, i)).collect();
+
+    let sealed = load_function(ev, &code, &syms, lam.base, None)?;
+    let by_name = load_function(ev, &code, &syms, lam.base, Some(rank))?;
+    let root = ev.arena.alloc(Ir::Lambda(by_name));
+    let (code, symbols) = ser(root, None)?;
+    let mut text = Vec::with_capacity(code.len() + 16 * symbols.len());
+    put_u32(&mut text, lam.base);
+    put_u32(&mut text, symbols.len() as u32);
+    for s in &symbols {
+        put_bytes(&mut text, ev.interner.name(*s));
+    }
+    text.extend_from_slice(&code);
+    Some((sealed, text))
+}
+
+/// `slots` is `LambdaIr::base`, the slots of the frame the lambda extends.
+fn load_function(
+    ev: &mut Evaluator,
+    code: &[u8],
+    syms: &[Sym],
+    slots: u32,
+    rank: Option<FxHashMap<Sym, u32>>,
+) -> Option<&'static LambdaIr> {
+    ev.as_sealed(true, |ev| {
+        let slots = slots as usize;
+        let mut d = De {
+            ev,
+            data: code,
+            syms: syms.to_vec(),
+            base: 0,
+            base_dir: b"/",
+            span: u32::MAX - 1,
+            budget: code.len(),
+            frames: Vec::from_iter((slots > 0).then(|| De::plain(slots, false))),
+            body_of: (slots > 0).then_some(slots),
+            rank,
+            function: true,
+            nest: 0,
+            ok: true,
+        };
+        match d.node() {
+            Ir::Lambda(l) if d.ok && d.data.is_empty() => Some(*l),
+            _ => None,
+        }
+    })
+}
+
 impl Ser<'_> {
     fn sym(&mut self, s: Sym) {
         let (id, _) = self.symbols.insert_full(s);
@@ -419,11 +502,12 @@ impl Ser<'_> {
     }
 
     fn pos(&mut self, p: Pos) {
-        let v = if p.is_none() {
-            u32::MAX
-        } else {
-            debug_assert!(p.0 >= self.base);
-            p.0 - self.base
+        let v = match self.base {
+            Some(base) if !p.is_none() => {
+                debug_assert!(p.0 >= base);
+                p.0 - base
+            }
+            _ => u32::MAX,
         };
         put_u32(&mut self.out, v);
     }
@@ -683,7 +767,7 @@ impl Ser<'_> {
                 self.pos(l.pos);
                 self.opt_sym(l.name);
                 self.opt_sym(l.arg);
-                self.out.push(l.closed as u8);
+                self.opt_sym(l.outside);
             }
             Ir::Apply { func, args, pos } | Ir::ApplyConditionalSet { func, args, pos } => {
                 self.tag(IrTag::Apply);
@@ -789,6 +873,12 @@ struct De<'a, 'e> {
     /// lambda that frame belongs to: a lambda or `let` there extends it
     /// (`Compiler::lambda_body`).
     body_of: Option<usize>,
+    /// Sorts binding frames by this instead of by `Sym`: for bytes to hash,
+    /// not for code to run.
+    rank: Option<FxHashMap<Sym, u32>>,
+    /// The text of a cached call's function, whose place is not in its hash:
+    /// `__curPos` is null.
+    function: bool,
     nest: u32,
     ok: bool,
 }
@@ -819,6 +909,8 @@ pub fn deserialize(
         budget: data.len(),
         frames: Vec::new(),
         body_of: None,
+        rank: None,
+        function: false,
         nest: 0,
         ok: true,
     };
@@ -1047,7 +1139,7 @@ impl<'a> De<'a, '_> {
                 None => Word::NULL,
             },
             Some(ConstTag::Path) => match self.bytes() {
-                Some(b) => self.ev.arena.mk_path(b),
+                Some(b) => self.ev.arena.mk_path(b, Seal::of(self.ev.sealed)),
                 None => Word::NULL,
             },
             Some(ConstTag::RelPath) => {
@@ -1062,7 +1154,8 @@ impl<'a> De<'a, '_> {
                 match self.bytes() {
                     Some(text) if !text.is_empty() && !text.starts_with(b"/") => {
                         let resolved = resolve_relative_path(self.base_dir, text, trailing_slash);
-                        self.ev.arena.mk_path(&resolved)
+                        let seal = Seal::of(self.ev.sealed);
+                        self.ev.arena.mk_path(&resolved, seal)
                     }
                     _ => {
                         self.ok = false;
@@ -1090,7 +1183,7 @@ impl<'a> De<'a, '_> {
             Some(ConstTag::EmptyAttrs) => self.ev.arena.mk_attrs_sorted(&[]),
             Some(ConstTag::Global) => {
                 let s = self.sym();
-                match self.ev.globals.table.get(&s) {
+                match self.ev.world().table.get(&s) {
                     Some(w) => *w,
                     None => {
                         self.ok = false;
@@ -1100,7 +1193,7 @@ impl<'a> De<'a, '_> {
             }
             Some(ConstTag::Builtin) => {
                 let s = self.sym();
-                match self.ev.globals.builtins.and_then(|b| b.get(s)) {
+                match self.ev.world().builtins.and_then(|b| b.get(s)) {
                     Some(a) => a.cell.get(),
                     None => {
                         self.ok = false;
@@ -1126,12 +1219,16 @@ impl<'a> De<'a, '_> {
 
     /// The permutation that moves entries from their stored order to
     /// `Sym` order: `perm[old] = new`. `extra` identity slots follow.
-    fn perm<T>(items: &[T], sym: impl Fn(&T) -> Sym, extra: usize) -> Option<Vec<u32>> {
-        if items.windows(2).all(|w| sym(&w[0]) < sym(&w[1])) {
+    fn perm<T>(&self, items: &[T], sym: impl Fn(&T) -> Sym, extra: usize) -> Option<Vec<u32>> {
+        let key = |item: &T| {
+            let s = sym(item);
+            self.rank.as_ref().map_or(s.0, |r| r[&s])
+        };
+        if items.windows(2).all(|w| key(&w[0]) < key(&w[1])) {
             return None;
         }
         let mut order: Vec<u32> = (0..items.len() as u32).collect();
-        order.sort_by_key(|&i| sym(&items[i as usize]));
+        order.sort_by_key(|&i| key(&items[i as usize]));
         let mut perm = vec![0u32; items.len() + extra];
         for (new, old) in order.iter().enumerate() {
             perm[*old as usize] = new as u32;
@@ -1216,7 +1313,7 @@ impl<'a> De<'a, '_> {
         if nfrom == 0 && out.iter().any(|b| b.scope == BindScope::From) {
             self.ok = false;
         }
-        let perm = Self::perm(out, |b| b.sym, if sorted { nfrom } else { 0 });
+        let perm = self.perm(out, |b| b.sym, if sorted { nfrom } else { 0 });
         let at = if sorted {
             self.open_frame(extend, n + nfrom, perm.clone())
         } else {
@@ -1306,10 +1403,17 @@ impl<'a> De<'a, '_> {
                 {
                     self.ok = false;
                 }
+                // with no scope it is `__currentTime`, which a call has not
+                if self.function && withs.is_empty() {
+                    self.ok = false;
+                }
                 let pos = self.pos();
                 Ir::WithVar { sym, withs, pos }
             }
-            IrTag::CurPos => Ir::CurPos(self.pos()),
+            IrTag::CurPos => {
+                let pos = self.pos();
+                Ir::CurPos(if self.function { Pos::NONE } else { pos })
+            }
             IrTag::Concat => {
                 let force_string = self.u8() != 0;
                 let parts = self.nodes();
@@ -1323,6 +1427,8 @@ impl<'a> De<'a, '_> {
             IrTag::SearchPath => {
                 let name = self.node();
                 let pos = self.pos();
+                // a call has no search path
+                self.ok &= !self.function;
                 Ir::SearchPath { name, pos }
             }
             IrTag::Select | IrTag::SelectCount => {
@@ -1413,7 +1519,7 @@ impl<'a> De<'a, '_> {
                         pos: d.pos(),
                         default: None,
                     });
-                    let fperm = Self::perm(formals, |f| f.sym, 0);
+                    let fperm = self.perm(formals, |f| f.sym, 0);
                     let off = u32::from(has_bind);
                     let perm = fperm.as_ref().map(|fp| {
                         let mut perm = Vec::with_capacity(n + off as usize);
@@ -1445,7 +1551,7 @@ impl<'a> De<'a, '_> {
                 let pos = self.pos();
                 let name = self.opt_sym();
                 let arg = self.opt_sym();
-                let closed = self.u8() != 0;
+                let outside = self.opt_sym();
                 let frame = match body {
                     Ir::Let(l) if l.base != LetIr::OWN_ENV => {
                         l.base as usize + l.binds.len() + l.from.len()
@@ -1458,7 +1564,7 @@ impl<'a> De<'a, '_> {
                     pos,
                     name,
                     arg,
-                    closed,
+                    outside,
                     no_env: !framed,
                     base: at as u32,
                     frame: frame as u32,
@@ -1881,7 +1987,14 @@ mod tests {
         let dir = tempdir().unwrap();
         let cache = IrCache::locate(Some(dir.path().to_str().unwrap()), false).unwrap();
         let key = |system: &str, store_dir: &[u8]| {
-            cache.key(b"builtins.currentSystem", system, store_dir, "", false)
+            cache.key(
+                b"builtins.currentSystem",
+                system,
+                store_dir,
+                "",
+                false,
+                false,
+            )
         };
         assert_ne!(key("x86_64\0left", b"right"), key("x86_64", b"left\0right"));
     }

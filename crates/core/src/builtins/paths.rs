@@ -17,7 +17,7 @@ use std::{fs, io};
 use super::Registry;
 use super::derivation::{self, load_drv};
 use super::store_hooks::{self, At, Follow};
-use super::{fetch, fetch_closure, fetch_git};
+use super::{cached, fetch, fetch_closure, fetch_git};
 use crate::build::outputs;
 use crate::build::realise::{self, Verdict, Want};
 use crate::compile::canon_path;
@@ -26,7 +26,7 @@ use crate::flake::{self, flakeref};
 use crate::lint::{LintId, coerce, purity};
 use crate::parallel;
 use crate::runtime::{self, Ctx, Value, Word, ctx_to_arena};
-use crate::source;
+use crate::source::{self, tree_hash};
 use crate::store::drv::DrvError;
 use crate::store::hash::{Hash, HashAlgo, Hasher, hash_bytes};
 use crate::store::locate;
@@ -137,7 +137,12 @@ pub fn coerce_to_path(
         e
     })?;
     match w.view() {
-        Value::Path(p) => return Ok(p.path.to_vec()),
+        Value::Path(p) => {
+            // the builtin reads it as the code it comes from would
+            ev.sealed = p.seal.is_sealed();
+            cached::make_path(ev, p.path)?;
+            return Ok(p.path.to_vec());
+        }
         Value::Attrs(a) => {
             if let Some(f) = a.get(ev.s.to_string) {
                 let f = ev.force_cell(&f.cell)?;
@@ -157,7 +162,9 @@ pub fn coerce_to_path(
         e.add_trace(pos, err_ctx);
         return Err(Box::new(e));
     }
-    Ok(canon_path(&s))
+    let p = canon_path(&s);
+    cached::make_path(ev, &p)?;
+    Ok(p)
 }
 
 /// Nix's `realisePath`: derivation outputs in the context are built
@@ -207,6 +214,7 @@ pub fn realise_path(ev: &mut Evaluator, w: Word, pos: Pos) -> EvalResult<Vec<u8>
 /// builder of an output it is in the closure of, or a derivation this
 /// evaluation made.
 fn realise_opaque(ev: &mut Evaluator, sp: &[u8], pos: Pos) -> EvalResult<()> {
+    cached::make_path(ev, sp)?;
     let there = |ev: &Evaluator| {
         store_hooks::locate(ev, sp).is_some()
             || ev.trace().stat_now(sp, true) != trace::Kind::Missing
@@ -399,6 +407,7 @@ fn realise_built(ev: &mut Evaluator, built: &[(&[u8], &[u8])], pos: Pos) -> Eval
     // the upload and `static_output` read the ATerms of the closure
     for (drv, _) in built {
         if let Ok(Ok(d)) = from_utf8(drv).map(StorePath::parse) {
+            cached::make_closure(ev, &d)?;
             derivation::materialize(ev, &d, pos)?;
         }
     }
@@ -719,6 +728,10 @@ fn path_exists(ev: &mut Evaluator, args: &[Word], pos: Pos) -> EvalResult<Word> 
     };
     let (p, at) = store_hooks::located(ev, p, follow, pos)?;
     if !store_hooks::admits(ev, at.as_ref(), &p, follow, pos)? {
+        // whether this run knows a store path is no fact to keep
+        if ev.sealed && matches!(to_store_path(&p), Some((Ok(_), _))) {
+            return Err(store_hooks::forbidden(ev, &p, pos));
+        }
         return Ok(Word::FALSE);
     }
     coerce::read_through_copy(ev, &p, pos)?;
@@ -749,7 +762,7 @@ fn to_path(ev: &mut Evaluator, args: &[Word], pos: Pos) -> EvalResult<Word> {
 }
 
 /// `/nix/store/<hash>-<name>` with nothing after it.
-fn is_store_path(p: &[u8]) -> bool {
+pub(super) fn is_store_path(p: &[u8]) -> bool {
     to_store_path(p).is_some_and(|(sp, rest)| rest.is_empty() && sp.is_ok())
 }
 
@@ -766,7 +779,12 @@ fn store_path(ev: &mut Evaluator, args: &[Word], pos: Pos) -> EvalResult<Word> {
         bail!(
             ErrorKind::Eval,
             pos,
-            "'builtins.storePath' is not allowed in pure evaluation mode"
+            "'builtins.storePath' is not allowed in {}",
+            if ev.sealed {
+                "a cached call"
+            } else {
+                "pure evaluation mode"
+            }
         );
     }
     let mut ctx = Vec::new();
@@ -983,6 +1001,7 @@ fn add_path_inner(
             )
         }
         IngestionMethod::Recursive => {
+            let calls = ev.calls.tree_store();
             let mut fp = on_disk.then(|| ev.trace().fp(&resolved)).flatten();
             let mut err: Option<Box<Error>> = None;
             let git_lint = on_disk && ev.lint_on(LintId::GitInSource);
@@ -1018,14 +1037,19 @@ fn add_path_inner(
                 }
                 keep
             };
-            let mut h = Hasher::new(HashAlgo::Sha256);
-            let r = at.dump(&mut h, &mut f);
+            let r = if on_disk {
+                tree_hash::nar_hash(calls.as_deref(), &resolved, &mut f)
+            } else {
+                let mut h = Hasher::new(HashAlgo::Sha256);
+                at.dump(&mut h, &mut f).map(|()| {
+                    let size = h.bytes_written();
+                    (h.finish(), size)
+                })
+            };
             if let Some(e) = err {
                 return Err(e);
             }
-            r.map_err(|e| io_error(e, "copying", path, pos))?;
-            let nar_size = h.bytes_written();
-            let h = h.finish();
+            let (h, nar_size) = r.map_err(|e| io_error(e, "copying", path, pos))?;
             if on_disk {
                 let hash = trace::hash_to_digest(&h);
                 match (accepted.as_ref(), parent.as_deref()) {

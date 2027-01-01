@@ -88,8 +88,9 @@ section lists.
 | `--timings` | report each phase and the cache on stderr |
 | `--no-tracing-cache` | do not read or write the tracing cache |
 | `--no-ir-cache` | do not read or write the compiled-file cache |
-| `--no-cache` | do not read or write either of them, as `IETS_CACHE=0` |
-| `--cache-dir DIR` | keep the caches in `DIR/trace`, `DIR/ir` and `DIR/inputs` |
+| `--no-call-cache` | do not read or write the results of `builtins.cached` |
+| `--no-cache` | do not read or write any of the three, as `IETS_CACHE=0` |
+| `--cache-dir DIR` | keep the caches in `DIR/trace`, `DIR/ir`, `DIR/calls` and `DIR/inputs` |
 | `--strict` | evaluate the whole value |
 | `--json` | print the value as JSON |
 | `--raw` | print a string as it is |
@@ -368,7 +369,7 @@ iets search --expr 'import <nixpkgs> {}' git gui
 | `--expr EXPR` | search an expression instead |
 | `--arg N EXPR`, `--argstr N STR`, `-I P=PATH` | as for `eval` |
 | `--impure`, `--pure-eval`, `--option N V` | as for `eval` |
-| `--timings`, `--workers N`, `--no-tracing-cache`, `--no-ir-cache`, `--no-cache`, `--cache-dir DIR` | as for `eval`; native name only |
+| `--timings`, `--workers N`, `--no-tracing-cache`, `--no-ir-cache`, `--no-call-cache`, `--no-cache`, `--cache-dir DIR` | as for `eval`; native name only |
 | `--log-format F`, `--show-trace` | as for `eval` |
 
 The regular expressions are POSIX extended and ignore case, as in Nix. With
@@ -703,7 +704,7 @@ lines have no `stats`.
 | `--workers N` | different meaning | Worker processes (default: the cores, at most 4; nix-eval-jobs: 1), or fibers of one process with `--max-memory-size 0`. |
 | `--max-memory-size MB` | identical default | Worker processes restart above `MB`, 4096 like nix-eval-jobs. `0` is iets's own: one process with no limit. |
 | `--chunks M --chunk N`, `--chunk-depth D` | iets only | Evaluate part `N` (0 to M-1) of `M` parts of the tree, split at depth `D` (default 2). Each chunk caches independently in the tracing cache. |
-| `--no-tracing-cache`, `--no-ir-cache`, `--no-cache`, `--cache-dir DIR` | as for `eval` | See `docs/explanation/caching.md`. `--submit` never uses the tracing cache. |
+| `--no-tracing-cache`, `--no-ir-cache`, `--no-call-cache`, `--no-cache`, `--cache-dir DIR` | as for `eval` | See `docs/explanation/caching.md`. `--submit` never uses the tracing cache. |
 | `--impure` | identical | Turns off the pure evaluation that `--flake` implies. |
 | `--show-trace` | accepted | The trace is always in the error text. With `--log-format internal-json` it also goes into the error records, as in Nix. |
 | `--option k v` | as for `eval` | `allow-import-from-derivation`, `restrict-eval`, and `allowed-uris` are applied. `eval-cache` holds on its own: iets has no Nix evaluation cache. Unimplemented client settings and every store setting (substituters) give one `ignored-setting` warning. |
@@ -876,7 +877,7 @@ prints, byte for byte.
 | `--json` | print what `nix print-dev-env --json` prints |
 | `--entry-to FILE` | write the path of this run's cache entry to FILE (described after this table) |
 | `--workers N`, `--timings`, `--cache-dir DIR` | as for `eval` |
-| `--no-tracing-cache`, `--no-ir-cache`, `--no-cache` | as for `eval` |
+| `--no-tracing-cache`, `--no-ir-cache`, `--no-call-cache`, `--no-cache` | as for `eval` |
 | `--log-format F`, `--show-trace` | as for `eval` |
 
 `FLAKEREF` defaults to `.`. Without `#attr`, the shell is the first of

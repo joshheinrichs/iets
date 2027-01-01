@@ -115,7 +115,10 @@ Around it:
   Git and Git LFS fetchers.
 - `git.rs`: the one place that starts git, so that no command runs a
   program that a repository names (`nix/ast-grep/no-other-git.yml`).
+- `source/tree_hash.rs`: the NAR hash of a local tree, kept under what `lstat`
+  says of it.
 - `treestore/`: the input store, where a fetched input lives.
+- `callstore.rs`: the results of `builtins.cached`, one pack for each run.
 - `trace/`: the tracing evaluation cache.
 - `events.rs`: the `IETS_EVENTS` stream. A group that is off costs one
   relaxed load and a branch. A record allocates nothing: it is built in a
@@ -225,6 +228,7 @@ Why the layer exists, and when an operation is warranted:
 |---|---|
 | How does evaluation work, and why is parallel evaluation safe? | `docs/explanation/evaluation.md` |
 | What is on disk, and why is the input store safe without a daemon? | `docs/explanation/caching.md` |
+| How does one edit run only part of an evaluation again? | `docs/explanation/cached-calls.md` |
 | How does a flake reference become bytes? | `docs/explanation/flakes-and-sources.md` |
 | Why is there a plumbing layer, and what did it cost? | `docs/explanation/plumbing-and-porcelain.md` |
 | Why trace a store path back to a file? | `docs/explanation/provenance.md` |

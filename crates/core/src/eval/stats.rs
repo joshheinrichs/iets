@@ -112,7 +112,7 @@ impl Stats {
                 symbols: ev.interner.len(),
                 symbol_name_bytes: sym_bytes,
                 symbol_map_bytes_estimate: ev.interner.len() * 32,
-                import_cache: ev.import_cache.len(),
+                import_cache: ev.imports.iter().map(|i| i.resolved.len()).sum(),
                 drvs,
                 aterm_bytes,
                 regex_cache: text::regex_cache_len(),

@@ -460,6 +460,7 @@ fn cache_gc_sweeps_every_store(bin: Iets) {
                 e
             }
             cachefs::Shape::Objects => root.join("a".repeat(64)),
+            cachefs::Shape::Packs => root.join(format!("{}.pack", "a".repeat(32))),
         };
         if !entry.exists() {
             let nar = iets::store::hash::hash_bytes(iets::store::hash::HashAlgo::Sha256, b"");

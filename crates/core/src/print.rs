@@ -447,7 +447,7 @@ fn print_json_inner(
             json_escape(out, s.bytes)?;
         }
         Value::Path(p) => {
-            let sp = ev.copy_path_to_store(p.path, pos)?;
+            let sp = ev.path_in_store(p, pos)?;
             ctx.push(Ctx::Opaque(sp));
             json_escape(out, sp)?;
         }

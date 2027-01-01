@@ -48,8 +48,9 @@ common:
   --timings             report each phase and the cache on stderr
   --no-tracing-cache    do not use the tracing cache
   --no-ir-cache         do not use the compiled-file cache
-  --no-cache            do not use either of them
-  --cache-dir DIR       keep the three cache stores in DIR
+  --no-call-cache       do not use the results of builtins.cached
+  --no-cache            do not use any of the three
+  --cache-dir DIR       keep the cache stores in DIR
   --log-format F        internal-json: stderr as Nix JSON records
   --show-trace          put the trace in the JSON error records too
 
@@ -142,7 +143,8 @@ REGEX ('iets help commands'). INSTALLABLE is a flake reference, a path or
   --timings             report the index cache on stderr
   --no-tracing-cache    do not use the index, which the tracing cache holds
   --no-ir-cache         do not use the compiled-file cache
-  --no-cache            do not use either of them
+  --no-call-cache       do not use the results of builtins.cached
+  --no-cache            do not use any of the three
   --cache-dir DIR       keep the index in DIR
   --log-format F        internal-json: stderr as Nix JSON records
   --show-trace          put the trace in the JSON error records too
@@ -214,7 +216,8 @@ Print the bash that 'nix print-dev-env' prints for a flake's devShell
   --entry-to FILE       write the path of this run's cache entry to FILE,
                         for 'iets cache paths' (see use-with-direnv)
   --workers N, --timings, --cache-dir DIR  as for 'iets eval'
-  --no-tracing-cache, --no-ir-cache, --no-cache  as for 'iets eval'
+  --no-tracing-cache, --no-ir-cache, --no-call-cache, --no-cache
+                        as for 'iets eval'
   --log-format F, --show-trace  as for 'iets eval'
 ";
 

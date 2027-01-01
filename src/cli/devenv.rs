@@ -6,6 +6,7 @@ use crate::api::installable::{self, drv_roots};
 use crate::api::{self, build};
 use crate::build::backend::{Backend, Batch, Job, Worker};
 use crate::build::upload::{PlanUpload, Uploader};
+use crate::builtins::cached;
 use crate::builtins::derivation::{DrvInfo, load_drv, load_drv_traced};
 use crate::cli::help::{arg_error, each_arg};
 use crate::cli::{
@@ -632,6 +633,7 @@ fn dev_env_build(ev: &mut Evaluator, a: EvalArgs, d: &DevEnvArgs) -> error::Resu
             ev.counts().derivations,
             eval_time.as_secs_f64()
         );
+        cached::report_timings(ev);
     }
 
     let t1 = Instant::now();

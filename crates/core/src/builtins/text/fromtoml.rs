@@ -209,7 +209,7 @@ fn convert(ev: &mut Evaluator, v: ::toml::Value, pos: Pos) -> EvalResult<Word> {
             // a timestamp fails only where it is used
             let s = ev.mk_string(d.to_string().as_bytes());
             let sym = ev.sym(b"fromTOML");
-            let op = ev.arena.mk_primop("fromTOML", 1, timestamp, sym);
+            let op = (ev.arena).mk_primop("fromTOML", 1, timestamp, sym, ev.sealed);
             ev.arena.mk_thunk_app(op, s)
         }
         T::Array(items) => {

@@ -555,7 +555,7 @@ pub fn emit_tree_attrs(
         if tree.counter.is_some() || counted.is_some() {
             let name = counted.map_or(Word::NULL, |s| ev.mk_string(s.as_bytes()));
             let count_sym = ev.sym(COUNT.as_bytes());
-            let op = ev.arena.mk_primop(COUNT, 2, rev_count, count_sym);
+            let op = (ev.arena).mk_primop(COUNT, 2, rev_count, count_sym, ev.sealed);
             w = ev.arena.mk_thunk_app2(op, name, w);
         }
         entries.push((ev.sym(b"revCount"), pos, w));

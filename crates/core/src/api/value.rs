@@ -11,7 +11,7 @@ use std::marker::PhantomData;
 
 use crate::eval::{Error, EvalResult, Evaluator, Pos};
 use crate::runtime::value::Value as View;
-use crate::runtime::{Ctx, Word};
+use crate::runtime::{Ctx, Seal, Word};
 
 use super::EvalArgs;
 use crate::api;
@@ -309,7 +309,7 @@ impl<'e> Eval<'e> {
 
     /// A path; the bytes are copied into the arena.
     pub fn path(&mut self, path: &[u8]) -> Value<'e> {
-        val(self.ev.arena.mk_path(path))
+        val(self.ev.arena.mk_path(path, Seal::Open))
     }
 
     /// A list. The elements are gathered into a temporary before the copy.

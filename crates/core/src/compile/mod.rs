@@ -7,7 +7,7 @@ pub mod ir;
 
 use crate::eval::{Error, ErrorKind, Pos};
 use crate::lint::{self, Level, LintId};
-use crate::runtime::{Arena, AttrsObj, Word};
+use crate::runtime::{Arena, AttrsObj, Seal, Word};
 use crate::syntax::ast::{
     Ast, AttrElem, BinOp, Bind, BindKind, Expr, ExprId, Note, Param, PathKind, Range, Span,
     StrPart, UnOp,
@@ -23,11 +23,13 @@ use std::cell::Cell;
 use std::{env, mem};
 
 /// Names visible at the root of every file.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct Globals {
     pub table: FxHashMap<Sym, Word>,
     /// The `builtins` attrset, for `builtins.x` folding.
     pub builtins: Option<&'static AttrsObj>,
+    /// Those of code in a cached call.
+    pub sealed: bool,
 }
 
 enum Scope {
@@ -58,7 +60,7 @@ pub struct Compiler<'a> {
     scopes: Vec<Scope>,
     /// Open lambdas, innermost last: the index in `scopes` of the param
     /// frame and whether the body has read a variable from outside it.
-    lambdas: Vec<(usize, Cell<bool>)>,
+    lambdas: Vec<(usize, Cell<Option<Sym>>)>,
     /// Scan directly for the first identifier parameter and build an index on the second.
     scanned_param: bool,
     /// Sorted start offsets of each symbol's variable references and inherited names.
@@ -295,10 +297,10 @@ impl<'a> Compiler<'a> {
 
     /// A variable read from scope index `s` captures every open lambda
     /// whose frame sits above `s`.
-    fn note_capture(&self, s: usize) {
+    fn note_capture(&self, s: usize, sym: Sym) {
         for (frame, captures) in self.lambdas.iter().rev() {
             if *frame > s {
-                captures.set(true);
+                captures.set(Some(sym));
             } else {
                 break;
             }
@@ -318,7 +320,7 @@ impl<'a> Compiler<'a> {
             match scope {
                 Scope::Lexical { names, shares } => {
                     if let Some(&idx) = names.get(&sym) {
-                        self.note_capture(n - 1 - d);
+                        self.note_capture(n - 1 - d, sym);
                         return Ok(self.alloc(Ir::Local { depth, idx }));
                     }
                     if !shares {
@@ -347,7 +349,7 @@ impl<'a> Compiler<'a> {
             }));
         }
         if let Some(scope) = outermost_with {
-            self.note_capture(scope);
+            self.note_capture(scope, sym);
             let withs = self.arena.alloc_slice(&withs);
             return Ok(self.alloc(Ir::WithVar { sym, withs, pos }));
         }
@@ -720,7 +722,8 @@ impl<'a> Compiler<'a> {
             // or `__findFile` takes part like in Nix
             let ff = self.interner.intern(b"__findFile");
             let np = self.interner.intern(b"__nixPath");
-            if self.lexically_bound(ff)
+            if self.globals.sealed
+                || self.lexically_bound(ff)
                 || self.lexically_bound(np)
                 || self.scopes.iter().any(|s| matches!(s, Scope::With))
             {
@@ -745,7 +748,8 @@ impl<'a> Compiler<'a> {
         if trailing_slash && !resolved.ends_with(b"/") {
             resolved.push(b'/');
         }
-        let first = self.arena.mk_path(&resolved);
+        let seal = Seal::of(self.globals.sealed);
+        let first = self.arena.mk_path(&resolved, seal);
         if *kind == PathKind::Relative && self.interner.file_symbols.is_some() {
             self.rel_paths.insert(
                 first.bits(),
@@ -1137,7 +1141,7 @@ impl<'a> Compiler<'a> {
         match param {
             Param::Ident(sym) => {
                 let named = self.named_in(sym, body);
-                self.lambdas.push((self.scopes.len(), Cell::new(false)));
+                self.lambdas.push((self.scopes.len(), Cell::new(None)));
                 let body = if named {
                     let mut names = FxHashMap::default();
                     names.insert(sym, at);
@@ -1151,14 +1155,14 @@ impl<'a> Compiler<'a> {
                 } else {
                     self.expr(body)?
                 };
-                let closed = !self.lambdas.pop().unwrap().1.get();
+                let outside = self.lambdas.pop().unwrap().1.get();
                 Ok(self.alloc(LambdaIr {
                     param: ParamIr::Ident,
                     body,
                     pos,
                     name,
                     arg: Some(sym),
-                    closed,
+                    outside,
                     no_env: !named,
                     base: if named { at } else { 0 },
                     frame: if named { frame_end(body, at + 1) } else { 0 },
@@ -1203,7 +1207,7 @@ impl<'a> Compiler<'a> {
                     }
                     idx += 1;
                 }
-                self.lambdas.push((self.scopes.len(), Cell::new(false)));
+                self.lambdas.push((self.scopes.len(), Cell::new(None)));
                 self.scopes.push(Scope::Lexical {
                     names: m,
                     shares: base.is_some(),
@@ -1222,7 +1226,7 @@ impl<'a> Compiler<'a> {
                 }
                 let body = self.lambda_body(body, idx)?;
                 self.scopes.pop();
-                let closed = !self.lambdas.pop().unwrap().1.get();
+                let outside = self.lambdas.pop().unwrap().1.get();
                 let formals = self.arena.alloc_vec(firs);
                 Ok(self.alloc(LambdaIr {
                     param: ParamIr::Formals {
@@ -1234,7 +1238,7 @@ impl<'a> Compiler<'a> {
                     pos,
                     name,
                     arg: bind,
-                    closed,
+                    outside,
                     no_env: false,
                     base: at,
                     frame: frame_end(body, idx),

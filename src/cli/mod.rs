@@ -109,9 +109,11 @@ pub fn cache_flag(a: &mut EvalArgs, s: &str, mut next: impl FnMut() -> String) -
     match s {
         "--no-tracing-cache" => a.no_tracing_cache = true,
         "--no-ir-cache" => a.no_ir_cache = true,
+        "--no-call-cache" => a.no_call_cache = true,
         "--no-cache" => {
             a.no_tracing_cache = true;
             a.no_ir_cache = true;
+            a.no_call_cache = true;
         }
         "--workers" => {
             let v = next();

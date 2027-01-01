@@ -181,9 +181,9 @@ pub struct LambdaIr {
     pub name: Option<Sym>,
     /// The `x` in `x: ...` or the `args` in `{ ... }@args: ...`; `toXML` prints it.
     pub arg: Option<Sym>,
-    /// The body reads no variable of an enclosing scope (no `Local` above
-    /// its own frame, no `with` variable), so every closure of it is alike.
-    pub closed: bool,
+    /// A variable of an enclosing scope that the body reads: a `Local` above
+    /// its own frame, or a `with` variable.
+    pub outside: Option<Sym>,
     /// `x: e` where `e` never names `x`: the body has no frame for `x` and
     /// runs in the closure's env.
     pub no_env: bool,
@@ -216,6 +216,11 @@ pub struct FormalIr {
 }
 
 impl LambdaIr {
+    /// Every closure of it is alike.
+    pub fn closed(&self) -> bool {
+        self.outside.is_none()
+    }
+
     pub fn nslots(&self) -> usize {
         match &self.param {
             ParamIr::Ident => 1,

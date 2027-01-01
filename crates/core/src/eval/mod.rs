@@ -22,8 +22,10 @@ pub use error::{Error, ErrorKind, EvalResult, Pos};
 
 use crate::build::outputs::Pulled;
 use crate::build::realise::{self, Realiser};
+use crate::builtins::cached::Calls;
 use crate::builtins::derivation::DrvState;
 use crate::builtins::{self, store_hooks};
+use crate::callstore::CallStore;
 use crate::compile::RelPath;
 use crate::compile::cache::{self, IrCache};
 use crate::compile::ir::{
@@ -41,8 +43,8 @@ use crate::runtime::arena::{self, Stat};
 #[cfg(feature = "stats2")]
 use crate::runtime::census;
 use crate::runtime::{
-    Arena, AttrsObj, Cell, Ctx, EnvObj, Kind, ListObj, MAX_LEAVES, StringObj, ThunkObj, UNION_MIN,
-    Value, ValueType, Word, ctx_to_arena, leaf_count,
+    Arena, AttrsObj, Cell, Ctx, EnvObj, Kind, ListObj, MAX_LEAVES, PrimOpObj, Seal, StringObj,
+    ThunkObj, UNION_MIN, Value, ValueType, Word, ctx_to_arena, leaf_count,
 };
 use crate::session::Session;
 use crate::source::LazyStore;
@@ -327,6 +329,17 @@ struct Compiled {
     rel_paths: FxHashMap<u64, RelPath>,
 }
 
+#[derive(Clone, Default)]
+struct Imports {
+    /// Resolved path -> lazy import thunk (`parallel::import_thunk`).
+    resolved: SharedMap<Vec<u8>, Word>,
+    /// The same thunks by the path `import` was given, as eval.cc's
+    /// `importResolutionCache`: a file imported from many places is
+    /// resolved once, not stat'ed again on every call. Only a resolution
+    /// that succeeded is kept.
+    given: SharedMap<Vec<u8>, Word>,
+}
+
 /// Clone gives a fiber its own evaluator: shared tables by handle, a
 /// fresh arena, private counters (see docs/explanation/evaluation.md).
 #[derive(Clone)]
@@ -338,13 +351,8 @@ pub struct Evaluator {
     pub files: Files,
     pub globals: Globals,
     pub root_env: &'static EnvObj,
-    /// Resolved path -> lazy import thunk (`parallel::import_thunk`).
-    import_cache: SharedMap<Vec<u8>, Word>,
-    /// The same thunks by the path `import` was given, as eval.cc's
-    /// `importResolutionCache`: a file imported from many places is
-    /// resolved once, not stat'ed again on every call. Only a resolution
-    /// that succeeded is kept.
-    import_by_given: SharedMap<Vec<u8>, Word>,
+    /// The imports of ordinary code, and those of sealed code.
+    imports: [Imports; 2],
     /// `(prefix, path)` entries, `-I` first then `NIX_PATH`.
     search_path: Vec<(Vec<u8>, Vec<u8>)>,
     pub call_depth: u32,
@@ -409,6 +417,12 @@ pub struct Evaluator {
     pub nix_eq: bool,
     /// `pure-eval` (docs/reference/settings.md).
     pure: bool,
+    /// Whether the builtin or path at work belongs to a cached call. Only
+    /// builtins and copies of a path read it, and each sets it for itself:
+    /// a thunk of a call can be forced by anyone
+    /// (docs/explanation/cached-calls.md).
+    pub(crate) sealed: bool,
+    pub(crate) calls: Calls,
     /// `restrict-eval` (eval.cc:EvalState::checkSourcePath / checkURI).
     restrict_eval: bool,
     /// `allowed-uris` prefixes enforced when `restrict_eval` is true.
@@ -625,6 +639,7 @@ pub struct EvalConfig {
     search_path: Vec<(Vec<u8>, Vec<u8>)>,
     lints: lint::Config,
     ir_cache: Option<Arc<IrCache>>,
+    calls: Option<Arc<CallStore>>,
     keep_aterm: bool,
     keep_drv: bool,
     drv_source: bool,
@@ -651,6 +666,7 @@ impl Default for EvalConfig {
             search_path: Vec::new(),
             lints: Default::default(),
             ir_cache: None,
+            calls: None,
             keep_aterm: true,
             keep_drv: false,
             drv_source: false,
@@ -807,6 +823,13 @@ impl EvalConfig {
         self
     }
 
+    /// Where the results of `builtins.cached` are kept between runs; `None`
+    /// evaluates each call.
+    pub fn calls(mut self, store: Option<Arc<CallStore>>) -> EvalConfig {
+        self.calls = store;
+        self
+    }
+
     /// Build what an import from derivation needs (`build::realise`). Off,
     /// only an output already in the store is read.
     pub fn builds(mut self, on: bool) -> EvalConfig {
@@ -951,13 +974,9 @@ impl EvalConfig {
             interner,
             initial_symbols: 0,
             files: Files::in_heap(self.session.heap.clone()),
-            globals: Globals {
-                table: FxHashMap::default(),
-                builtins: None,
-            },
+            globals: Globals::default(),
             root_env,
-            import_cache: Default::default(),
-            import_by_given: Default::default(),
+            imports: Default::default(),
             // a pure evaluation keeps the empty one (eval.cc:EvalState)
             search_path,
             call_depth: 0,
@@ -1005,6 +1024,8 @@ impl EvalConfig {
             store: Default::default(),
             nix_eq: false,
             pure: self.pure,
+            sealed: false,
+            calls: Calls::new(self.calls),
             restrict_eval: self.restrict_eval,
             allowed_uris: self.allowed_uris.into(),
             roots,
@@ -1040,9 +1061,10 @@ impl Evaluator {
         EvalConfig::new().build()
     }
 
+    /// `pure-eval`, or code of a cached call, which gets the same builtins.
     #[inline]
     pub fn pure(&self) -> bool {
-        self.pure
+        self.pure || self.sealed
     }
 
     #[inline]
@@ -1054,7 +1076,7 @@ impl Evaluator {
     /// or `restrict-eval`).
     #[inline]
     pub fn confined(&self) -> bool {
-        self.pure || self.restrict_eval
+        self.pure() || self.restrict_eval
     }
 
     #[inline]
@@ -1067,7 +1089,9 @@ impl Evaluator {
     }
 
     fn root_of(&self, path: &[u8]) -> Option<&Root> {
-        self.roots.iter().find(|root| under(path, &root.path))
+        self.roots
+            .iter()
+            .find(|root| !self.sealed && under(path, &root.path))
     }
 
     /// Whether `path` is an allowed root or below one
@@ -1079,6 +1103,9 @@ impl Evaluator {
     /// Whether an allowed root or a store path of this evaluation lies at or
     /// below `path`.
     pub fn above_allowed(&self, path: &[u8]) -> bool {
+        if self.sealed {
+            return under(&self.store_dir, path);
+        }
         self.roots.iter().any(|root| under(&root.path, path))
             || !self.known.is_empty() && under(&self.store_dir, path)
     }
@@ -1119,7 +1146,26 @@ impl Evaluator {
 
     #[inline]
     pub fn search_path(&self) -> &[(Vec<u8>, Vec<u8>)] {
-        &self.search_path
+        if self.sealed { &[] } else { &self.search_path }
+    }
+
+    /// The names code compiled now can use.
+    #[inline]
+    pub(crate) fn world(&self) -> &Globals {
+        if self.sealed {
+            self.calls.world()
+        } else {
+            &self.globals
+        }
+    }
+
+    /// Runs `f` as code of a cached call, or as ordinary code.
+    #[inline]
+    pub(crate) fn as_sealed<T>(&mut self, sealed: bool, f: impl FnOnce(&mut Self) -> T) -> T {
+        let was = mem::replace(&mut self.sealed, sealed);
+        let r = f(self);
+        self.sealed = was;
+        r
     }
 
     #[inline]
@@ -1227,7 +1273,11 @@ impl Evaluator {
             &ast,
             &mut self.arena,
             &mut self.interner,
-            &self.globals,
+            if self.sealed {
+                self.calls.world()
+            } else {
+                &self.globals
+            },
             base,
             base_dir,
             lints,
@@ -1304,6 +1354,7 @@ impl Evaluator {
             &self.store_dir,
             &lints.compile_key(),
             self.pure(),
+            self.sealed,
         );
         let file = self.add_file(path, &src);
         let base = self.files[file.0 as usize].base;
@@ -1377,21 +1428,22 @@ impl Evaluator {
 
     /// `import`: parse, compile, evaluate and cache a file.
     pub fn eval_file(&mut self, path: &[u8], pos: Pos) -> EvalResult<Word> {
-        if let Some(w) = self.import_by_given.get(path) {
+        let imports = self.imports[usize::from(self.sealed)].clone();
+        if let Some(w) = imports.given.get(path) {
             // the lint is the call site's, so it runs on every call
             read_through_copy(self, path, pos)?;
             return self.force(w);
         }
         let (resolved, end) = self.resolve_import_path(path, pos)?;
         // parallel: one lazy thunk per file; forcing it does the work once
-        let w = match self.import_cache.get(&resolved) {
+        let w = match imports.resolved.get(&resolved) {
             Some(w) => w,
             None => {
                 let t = parallel::import_thunk(self, &resolved, &end, pos);
-                self.import_cache.get_or_insert(resolved, t)
+                imports.resolved.get_or_insert(resolved, t)
             }
         };
-        self.import_by_given.insert(path.to_vec(), w);
+        imports.given.insert(path.to_vec(), w);
         self.force(w)
     }
 
@@ -1547,12 +1599,16 @@ impl Evaluator {
             p.extend_from_slice(rest);
             return Ok(p);
         }
-        if self.pure {
+        if self.pure() {
             bail!(
                 ErrorKind::Throw,
                 pos,
-                "cannot look up '<{}>' in pure evaluation mode (use '--impure' to override)",
-                String::from_utf8_lossy(name)
+                "cannot look up '<{}>' in {}",
+                String::from_utf8_lossy(name),
+                match self.sealed {
+                    true => "a cached call",
+                    false => "pure evaluation mode (use '--impure' to override)",
+                }
             )
         }
         bail!(
@@ -2309,7 +2365,7 @@ impl Evaluator {
                     } else {
                         0
                     };
-                    cur = (op.f)(self, &args[..arity], pos).map_err(|mut e| {
+                    cur = self.run_op(op, &args[..arity], pos).map_err(|mut e| {
                         e.add_trace(pos, format!("while calling the '{}' builtin", op.name));
                         e
                     })?;
@@ -2335,7 +2391,7 @@ impl Evaluator {
                     } else {
                         0
                     };
-                    cur = (op.f)(self, &all[..arity], pos).map_err(|mut e| {
+                    cur = self.run_op(op, &all[..arity], pos).map_err(|mut e| {
                         e.add_trace(pos, format!("while calling the '{}' builtin", op.name));
                         e
                     })?;
@@ -2374,6 +2430,16 @@ impl Evaluator {
             }
         }
         Ok(cur)
+    }
+
+    /// A builtin runs as code of the world it belongs to. It can change
+    /// `sealed` for a path of the other one (`paths::coerce_to_path`).
+    #[inline(always)]
+    fn run_op(&mut self, op: &PrimOpObj, args: &[Word], pos: Pos) -> EvalResult<Word> {
+        let was = mem::replace(&mut self.sealed, op.sealed);
+        let r = (op.f)(self, args, pos);
+        self.sealed = was;
+        r
     }
 
     /// An env of `size` slots for a call of `lam` in the closure env
@@ -2632,9 +2698,12 @@ impl Evaluator {
         node!(Ir::SearchPath { name, pos } = ir);
         let n = self.eval(env, name)?;
         let n = self.force_string_no_ctx(n, *pos, "while evaluating a path segment")?;
-        let entries = self.search_path.clone();
-        let p = self.find_file(&entries, n, *pos)?;
-        Ok(self.arena.mk_path(&p))
+        // sealed code calls `findFile` instead (`Compiler::path`)
+        let p = self.as_sealed(false, |ev| {
+            let entries = ev.search_path.clone();
+            ev.find_file(&entries, n, *pos)
+        })?;
+        Ok(self.arena.mk_path(&p, Seal::Open))
     }
 
     #[inline(never)]
@@ -2775,7 +2844,7 @@ impl Evaluator {
         let Ir::Lambda(inner) = outer.body else {
             return None;
         };
-        if !outer.closed
+        if !outer.closed()
             || outer.no_env
             || outer.base != 0
             || inner.no_env
@@ -3054,7 +3123,10 @@ impl Evaluator {
                 return self.force_cell(&a.cell);
             }
         }
-        if let Some(w) = self.globals.table.get(&sym) {
+        // a name compiled under a `with` is not a global
+        if withs.is_empty()
+            && let Some(w) = self.globals.table.get(&sym)
+        {
             return self.force(*w);
         }
         bail!(
@@ -3488,6 +3560,8 @@ impl Evaluator {
         let mut buf: [&'static [u8]; 16] = [&[]; 16];
         let mut spill = Vec::new();
         let mut ctx: Vec<Ctx> = Vec::new();
+        let mut seal = Seal::Open;
+        let mut input: Option<&[u8]> = None;
         for (k, part) in parts.iter().enumerate() {
             let v = match pre {
                 Some(v) if k == 0 => v,
@@ -3498,6 +3572,10 @@ impl Evaluator {
             let ppos = if ppos.is_none() { pos } else { ppos };
             if first {
                 first_type = v.value_type();
+                if let Value::Path(p) = v.view() {
+                    seal = Seal::of(p.seal.is_sealed());
+                    input = (p.seal == Seal::Input).then_some(p.path);
+                }
             }
             let s = self.coerce_to_string(
                 v,
@@ -3535,8 +3613,11 @@ impl Evaluator {
                     "a string that refers to a store path cannot be appended to a path"
                 );
             }
-            let joined = pieces.concat();
-            return Ok(self.arena.mk_path(&compile::canon_path(&joined)));
+            let path = compile::canon_path(&pieces.concat());
+            if input == Some(&path[..]) {
+                seal = Seal::Input;
+            }
+            return Ok(self.arena.mk_path(&path, seal));
         }
         let i = self.arena.intern_concat(pieces);
         let ctx = ctx_to_arena(&mut self.arena, ctx);

@@ -916,6 +916,12 @@ impl TreeFp {
             .map(|(stat, seen)| (if trusted { stat } else { UNTRUSTED_TREE }, seen))
     }
 
+    /// The `stat_hash` of a tree that can't change without changing it.
+    pub(crate) fn finish_trusted(self) -> Option<Digest32> {
+        let trusted = self.trusted;
+        self.finish().filter(|_| trusted).map(|(stat, _)| stat)
+    }
+
     /// `(stat_hash, seen_hash)`, or `None` when any `lstat` on the way failed
     /// and the fingerprint would not be the tree's.
     pub fn finish(self) -> Option<(Digest32, Digest32)> {

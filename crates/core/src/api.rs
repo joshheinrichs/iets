@@ -22,6 +22,7 @@ pub mod testkit;
 pub mod value;
 pub mod watch;
 
+use crate::callstore::CallStore;
 use crate::compile::cache::IrCache;
 use crate::env::Env;
 use crate::eval::{self, Error, ErrorKind, EvalConfig, Evaluator, Pos, search_path};
@@ -72,6 +73,8 @@ pub struct EvalArgs {
     pub no_tracing_cache: bool,
     /// `--no-ir-cache` or `IETS_CACHE=0`: compile every import from source.
     pub no_ir_cache: bool,
+    /// `--no-call-cache` or `IETS_CACHE=0`: run every `builtins.cached`.
+    pub no_call_cache: bool,
     pub cache_dir: Option<String>,
     /// `eval-jobs --flake DIR` with no fragment: the whole `callFlake` result,
     /// not its `outputs`.
@@ -112,6 +115,7 @@ impl Default for EvalArgs {
             timings: false,
             no_tracing_cache: !cache,
             no_ir_cache: !cache,
+            no_call_cache: !cache,
             cache_dir: None,
             flake_whole: false,
             pure: None,
@@ -147,11 +151,11 @@ impl EvalArgs {
                 .allowed_uris(conf.allowed_uris()),
             _ => base,
         };
-        let ir_cache = {
+        let (ir_cache, calls) = {
             let _entered = base.configured_session().enter();
-            self.ir_cache()
+            (self.ir_cache(), self.calls())
         };
-        let c = (base.ir_cache(ir_cache).search_path(includes))
+        let c = (base.ir_cache(ir_cache).calls(calls).search_path(includes))
             .builds(self.builds)
             .builder(self.builder.clone());
         let Some(dir) = &self.dump_drvs else {
@@ -175,6 +179,16 @@ impl EvalArgs {
             return None;
         }
         IrCache::locate(self.cache_dir.as_deref(), self.timings).map(Arc::new)
+    }
+
+    /// The results of `builtins.cached`, of `--no-call-cache` and
+    /// `--cache-dir`. With `--dump-drvs` every call runs, because its
+    /// derivations are asked for.
+    pub fn calls(&self) -> Option<Arc<CallStore>> {
+        if self.no_call_cache || self.dump_drvs.is_some() {
+            return None;
+        }
+        CallStore::locate(self.cache_dir.as_deref(), self.timings).map(Arc::new)
     }
 }
 
